@@ -5,6 +5,7 @@
 import type { ASTNode } from "./ast";
 import { isASTNode, isRuntimeExpr, literalValue, toLiteralAST } from "./ast";
 import { getCallDefs, isReservedCall, RESERVED_CALLS } from "./builtins";
+import { comparedScreen, isScreen, SCREEN_STATE, screenName } from "./screens";
 import {
   isElementNode,
   type CallDef,
@@ -104,6 +105,73 @@ function isRuntimeCall(name: string, ctx: MaterializeCtx): boolean {
   return getCallDefs(ctx.cat).has(name) || isReservedCall(name);
 }
 
+/** One screen's content: a validated element, or the expression that gives it at runtime. */
+function materializeScreen(name: string, ctx: MaterializeCtx): ASTNode {
+  const value = resolveRef(name, ctx, "value");
+  if (value == null) return { k: "Null" };
+  if (isASTNode(value)) return value;
+  if (isElementNode(value)) return { k: "Val", v: { ...value, screenId: name } };
+  return resolveRef(name, ctx, "expr") as ASTNode;
+}
+
+/**
+ * The screen on show, as an expression over `$screen`:
+ * `$screen == "order" ? order : $screen == "new" ? new : home`.
+ */
+export function materializeScreens(ctx: MaterializeCtx): ASTNode {
+  const { screens } = ctx;
+  if (!screens) return { k: "Null" };
+  if (ctx.inScreen) {
+    ctx.unres.push(screens.home);
+    return { k: "Null" };
+  }
+  ctx.inScreen = true;
+  try {
+    const [home, ...others] = screens.names;
+    return others.reduceRight<ASTNode>(
+      (otherwise, name) => ({
+        k: "Ternary",
+        cond: {
+          k: "BinOp",
+          op: "==",
+          left: { k: "StateRef", n: SCREEN_STATE },
+          right: { k: "Str", v: name },
+        },
+        then: materializeScreen(name, ctx),
+        else: otherwise,
+      }),
+      materializeScreen(home!, ctx),
+    );
+  } finally {
+    ctx.inScreen = false;
+  }
+}
+
+/**
+ * `@Outlet(home)` and `@Go(order, {id: o.id})` name screens, which their argument must not inline.
+ * Returns undefined for any other call.
+ */
+function materializeScreenCall(
+  node: ASTNode & { k: "Comp" },
+  ctx: MaterializeCtx,
+  materializeArg: (a: ASTNode) => ASTNode,
+): ASTNode | undefined {
+  if (node.name !== "Outlet" && node.name !== "Go") return undefined;
+  const target = screenName(node.args[0]);
+  if (target === undefined || !isScreen(target, ctx.syms)) {
+    // A Query often has the name its screen should have
+    const named = ctx.syms.get(target ?? "");
+    const names = named?.k === "Comp" ? named.name : undefined;
+    pushValidationIssue(ctx, target ?? "", "", { code: "unknown-screen", names });
+    return node.name === "Go" ? NO_ACTION : { k: "Null" };
+  }
+  if (node.name === "Outlet") return materializeScreens(ctx);
+  return { ...node, args: [{ k: "Str", v: target }, ...node.args.slice(1).map(materializeArg)] };
+}
+
+/** An invalid action step is an empty plan, a no-op. */
+const NO_ACTION: ASTNode = { k: "Comp", name: "Action", args: [{ k: "Arr", els: [] }] };
+
 // [Num 1, Ref x] with params [a, b] -> {a: Num 1, b: Ref x}; extra args dropped
 export function nameArgs(args: ASTNode[], params: ParamDef[]): Record<string, ASTNode> {
   const named: Record<string, ASTNode> = {};
@@ -168,10 +236,7 @@ function materializeCall(
     ? nameArgs(args, def.params)
     : mapCallArgs(node.name, args, def, ctx);
   if (mappedProps) return { ...node, args, mappedProps };
-  // An invalid action step is an empty plan, a no-op
-  return def.kind === "action"
-    ? { k: "Comp", name: "Action", args: [{ k: "Arr", els: [] }] }
-    : { k: "Null" };
+  return def.kind === "action" ? NO_ACTION : { k: "Null" };
 }
 
 /**
@@ -206,7 +271,9 @@ function materializeExprInternal(
 ): ASTNode {
   switch (node.k) {
     case "Ref":
-      return scopedRefs.has(node.n) ? node : (resolveRef(node.n, ctx, "expr") as ASTNode);
+      return scopedRefs.has(node.n) && !node.top
+        ? node
+        : (resolveRef(node.n, ctx, "expr") as ASTNode);
 
     case "Ph":
       return node;
@@ -216,6 +283,10 @@ function materializeExprInternal(
         pushValidationIssue(ctx, node.name, "", { code: "unknown-function" });
         return { k: "Null" };
       }
+      const screen = materializeScreenCall(node, ctx, (a) =>
+        materializeExprInternal(a, ctx, scopedRefs),
+      );
+      if (screen) return screen;
       const lazy = materializeLazyBuiltin(node, ctx, scopedRefs);
       if (lazy) return lazy;
       // Built-ins, library functions, action steps, reserved calls: keep as AST
@@ -249,12 +320,15 @@ function materializeExprInternal(
           ([k, v]) => [k, materializeExprInternal(v, ctx, scopedRefs)] as [string, ASTNode],
         ),
       };
-    case "BinOp":
-      return {
-        ...node,
-        left: materializeExprInternal(node.left, ctx, scopedRefs),
-        right: materializeExprInternal(node.right, ctx, scopedRefs),
-      };
+    case "BinOp": {
+      // `$screen == orders` compares with the screen's name
+      const screen = ctx.screens && comparedScreen(node, ctx.syms);
+      const side = (n: ASTNode): ASTNode =>
+        n === screen && !scopedRefs.has(screen.n)
+          ? { k: "Str", v: screen.n }
+          : materializeExprInternal(n, ctx, scopedRefs);
+      return { ...node, left: side(node.left), right: side(node.right) };
+    }
     case "UnaryOp":
       return { ...node, operand: materializeExprInternal(node.operand, ctx, scopedRefs) };
     case "Ternary":
@@ -356,6 +430,8 @@ export function materializeValue(node: ASTNode, ctx: MaterializeCtx): unknown {
 
       // Built-ins, library functions and action steps → preserve as ASTNode for runtime
       if (isRuntimeCall(name, ctx)) {
+        const screen = materializeScreenCall(node, ctx, (a) => materializeExpr(a, ctx));
+        if (screen) return screen;
         const lazy = materializeLazyBuiltin(node, ctx, new Set());
         if (lazy) return lazy;
         return materializeCall(node, ctx, (a) => materializeExpr(a, ctx));

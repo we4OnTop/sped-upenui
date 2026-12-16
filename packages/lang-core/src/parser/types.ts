@@ -92,6 +92,8 @@ export interface ElementNode {
    * Undefined is treated as true (dynamic) for backward compatibility.
    */
   hasDynamicProps?: boolean;
+  /** Set on the element a screen renders: the screen's name. Views key on it to remount. */
+  screenId?: string;
 }
 
 export function isElementNode(value: unknown): value is ElementNode {
@@ -118,6 +120,8 @@ export type ValidationErrorCode =
   | "type-mismatch"
   | "unknown-function"
   | "query-cycle"
+  | "template-recursion"
+  | "unknown-screen"
   | "no-root";
 
 /**
@@ -152,6 +156,20 @@ export interface MaterializeCtx {
   unreached?: Set<string>;
   /** Per-pass cache of resolved refs, keyed by `${mode}:${name}`. */
   memo?: Map<string, unknown>;
+  /** The program's screens, when it uses `@Outlet` or `@Go`. */
+  screens?: ProgramScreens;
+  /** True while a screen is materialized: an `@Outlet` inside a screen renders nothing. */
+  inScreen?: boolean;
+}
+
+/** A program's screens: the statements `@Outlet` starts with and `@Go` opens. */
+export interface ProgramScreens {
+  /** The screen shown first, and whenever `$screen` names none. */
+  home: string;
+  /** Every screen, `home` first. */
+  names: string[];
+  /** False without an `@Outlet`: a screen then replaces the whole page, and `home` is the entry. */
+  outlet: boolean;
 }
 
 /**
@@ -163,7 +181,8 @@ export type OpenUIErrorSource = "parser" | "runtime" | "query" | "mutation";
  * Machine-readable error codes for the openui-lang pipeline.
  *
  * - Parser: "unknown-component", "missing-required", "null-required", "inline-reserved",
- *   "excess-args", "type-mismatch", "unknown-function", "no-root", "parse-exception", "parse-failed"
+ *   "excess-args", "type-mismatch", "unknown-function", "template-recursion", "unknown-screen",
+ *   "no-root", "parse-exception", "parse-failed"
  * - Runtime: "runtime-error" (prop evaluation), "render-error" (React render)
  * - Query/Mutation: "tool-not-found", "tool-error", "mcp-error"
  */
@@ -224,6 +243,9 @@ export type ActionStep =
   | { type: "open_url"; url: string }
   | { type: "set"; target: string; valueAST: ASTNode }
   | { type: "reset"; targets: string[] }
+  /** Open a screen. `paramsAST` is an object, evaluated on click; each key sets its `$variable`. */
+  | { type: "go"; screen: string; paramsAST?: ASTNode }
+  | { type: "back" }
   /** A library action from `defineAction`; delivered to `onAction` as `{ type: name, params }`. */
   | { type: "custom_action"; name: string; params: Record<string, unknown> };
 
@@ -269,6 +291,8 @@ export interface QueryStatementInfo {
   deps?: string[];
   /** Queries whose results this query's tool name or args read. It runs only once each has a result. */
   waitFor?: string[];
+  /** The screens that read this query: it runs once one of them opens. Absent: it runs on load. */
+  screens?: string[];
   /** False while the Query() call is still being streamed. */
   complete: boolean;
 }
@@ -314,6 +338,8 @@ export interface ParseResult {
   };
   /** $variable declarations — maps "$varName" to its materialized default value. */
   stateDeclarations: Record<string, unknown>;
+  /** The program's screens, when it has any. */
+  screens?: ProgramScreens;
   /** Extracted Query() calls with their positional args as AST nodes. */
   queryStatements: QueryStatementInfo[];
   /** Extracted Mutation() calls with their positional args as AST nodes. */

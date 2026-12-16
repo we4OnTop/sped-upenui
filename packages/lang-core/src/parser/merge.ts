@@ -11,6 +11,8 @@ import { split } from "./statements";
 
 interface ParsedStatement {
   id: string;
+  /** A template's parameters: names in its body that are not statements. */
+  params?: string[];
   ast: ASTNode;
   raw: string;
 }
@@ -19,18 +21,20 @@ interface ParsedStatement {
 function parseStatements(input: string): ParsedStatement[] {
   return split(tokenize(input)).map((stmt) => ({
     id: stmt.id,
+    params: stmt.params,
     ast: parseExpression(stmt.tokens),
     raw: input.slice(stmt.start, stmt.end).trimEnd(),
   }));
 }
 
 /**
- * Recursively collect all Ref names from an AST node.
+ * Recursively collect all Ref names from an AST node, and the templates it calls.
  */
-function collectRefs(node: ASTNode, out: Set<string>): void {
+function collectRefs(node: ASTNode, out: Set<string>, params?: string[]): void {
   walkAST(node, (current) => {
-    if (current.k === "Ref") out.add(current.n);
+    if (current.k === "Ref" && !params?.includes(current.n)) out.add(current.n);
     if (current.k === "RuntimeRef") out.add(current.n);
+    if (current.k === "Comp" && !current.fn) out.add(current.name);
   });
 }
 
@@ -43,6 +47,7 @@ function gcUnreachable(
   order: string[],
   merged: Map<string, string>,
   asts: Map<string, ASTNode>,
+  params: Map<string, string[] | undefined>,
   rootId = "root",
 ): void {
   const rootAst = asts.get(rootId);
@@ -58,7 +63,7 @@ function gcUnreachable(
     if (!ast) continue;
 
     const refs = new Set<string>();
-    collectRefs(ast, refs);
+    collectRefs(ast, refs, params.get(id));
 
     for (const ref of refs) {
       if (!reachable.has(ref) && asts.has(ref)) {
@@ -100,11 +105,13 @@ export function mergeStatements(existing: string, patch: string, rootId = "root"
   // Merge: patch statements override existing by name
   const merged = new Map<string, string>();
   const asts = new Map<string, ASTNode>();
+  const params = new Map<string, string[] | undefined>();
   const order: string[] = [];
 
   for (const stmt of existingStmts) {
     if (!merged.has(stmt.id)) order.push(stmt.id);
     merged.set(stmt.id, stmt.raw);
+    params.set(stmt.id, stmt.params);
     asts.set(stmt.id, stmt.ast);
   }
 
@@ -121,11 +128,12 @@ export function mergeStatements(existing: string, patch: string, rootId = "root"
       order.push(stmt.id);
     }
     merged.set(stmt.id, stmt.raw);
+    params.set(stmt.id, stmt.params);
     asts.set(stmt.id, stmt.ast);
   }
 
   // GC: remove statements unreachable from root
-  gcUnreachable(order, merged, asts, rootId);
+  gcUnreachable(order, merged, asts, params, rootId);
 
   return order
     .filter((id) => merged.has(id))

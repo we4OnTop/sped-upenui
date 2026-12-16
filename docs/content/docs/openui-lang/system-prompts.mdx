@@ -13,7 +13,7 @@ The system prompt tells the LLM how to output valid OpenUI Lang. Generate a seri
 | Your backend | The prompt needs tools, `editMode`, `inlineMode`, or other per-request options. | `generateSystemPrompt({ library: librarySpec, promptOptions })`                                           |
 | Gateway      | Your backend calls models through Gateway. Gateway builds the prompt.           | `generateSystemPrompt({ cloud: true, library: librarySpec })`                                             |
 
-Gateway accepts only `preamble`, `examples`, and `additionalRules` in `promptOptions`. It drops every other option: `tools`, `toolExamples`, `toolCalls`, `bindings`, `builtinFunctions`, `editMode`, and `inlineMode`. For `Query`, `Mutation`, or edit mode, build the prompt in your backend.
+Gateway accepts only `preamble`, `examples`, and `additionalRules` in `promptOptions`. It drops every other option: `tools`, `toolExamples`, `toolCalls`, `bindings`, `builtinFunctions`, `editMode`, `inlineMode`, and `appMode`. For `Query`, `Mutation`, or edit mode, build the prompt in your backend.
 
 The sections below cover each path.
 
@@ -92,13 +92,14 @@ const systemPrompt = generateSystemPrompt({
 
 A React library does not declare tools, so pass them in `tools`: each is a `ToolSpec` (`{ name, description, inputSchema, outputSchema }`, with JSON Schemas), such as the tools your MCP server lists or the tools your `toolProvider` answers. `outputSchema` is required in `ToolSpec` and optional in MCP, so map an MCP server's tools with `(await client.listTools()).tools.map((t) => ({ ...t, outputSchema: t.outputSchema ?? {} }))`. Add `toolExamples` written with your own components, and put request-time facts such as today's date in `additionalRules`.
 
-| Flag               | What it enables                                                                        | Default                             |
-| ------------------ | -------------------------------------------------------------------------------------- | ----------------------------------- |
-| `toolCalls`        | `Query()`, `Mutation()`, `@Run`, built-in functions, tool workflow rules               | `true` if `tools` provided          |
-| `bindings`         | `$variables`, `@Set`, `@Reset`, built-in functions, reactive filters                   | `true` if `toolCalls` is true       |
-| `editMode`         | Incremental editing: the LLM outputs only changed statements                           | `false`                             |
-| `inlineMode`       | Text and fenced code: the LLM can answer without generating UI                         | `false`                             |
-| `builtinFunctions` | Lists the built-in functions (`@Count`, `@Sum`, ...) without `toolCalls` or `bindings` | `true` if `toolCalls` or `bindings` |
+| Flag               | What it enables                                                                                                | Default                             |
+| ------------------ | -------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `toolCalls`        | `Query()`, `Mutation()`, `@Run`, built-in functions, tool workflow rules                                       | `true` if `tools` provided          |
+| `bindings`         | `$variables`, `@Set`, `@Reset`, built-in functions, reactive filters                                           | `true` if `toolCalls` is true       |
+| `editMode`         | Incremental editing: the LLM outputs only changed statements                                                   | `false`                             |
+| `inlineMode`       | Text and fenced code: the LLM can answer without generating UI                                                 | `false`                             |
+| `appMode`          | Applications: screens, navigation and templates, written compactly. See [Applications](/docs/openui-lang/apps) | `false`                             |
+| `builtinFunctions` | Lists the built-in functions (`@Count`, `@Sum`, ...) without `toolCalls` or `bindings`                         | `true` if `toolCalls` or `bindings` |
 
 ### Gateway and Autofix
 

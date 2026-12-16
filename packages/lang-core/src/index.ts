@@ -64,6 +64,7 @@ export type {
   OpenUIErrorCode,
   OpenUIErrorSource,
   ParseResult,
+  ProgramScreens,
   QueryStatementInfo,
   ValidationError,
   ValidationErrorCode,
@@ -79,6 +80,13 @@ export { evaluate, isReactiveAssign, stripReactiveAssign } from "./runtime/evalu
 export type { EvaluationContext, ReactiveAssign } from "./runtime/evaluator";
 export { McpToolError, extractToolResult } from "./runtime/mcp";
 export type { McpClientLike } from "./runtime/mcp";
+export {
+  currentScreen,
+  goBack,
+  goToScreen,
+  isQueryActive,
+  unwrapFieldValue,
+} from "./runtime/navigation";
 export { createQueryManager } from "./runtime/queryManager";
 export type {
   MutationNode,

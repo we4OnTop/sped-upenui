@@ -17,6 +17,7 @@
     "functions",
     "actions",
     "queries-mutations",
+    "apps",
     "patterns",
     "incremental-editing",
     "message-protocol",

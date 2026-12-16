@@ -159,7 +159,9 @@ function renderDeep(value: unknown): React.ReactNode {
   if (typeof value === "object" && value !== null) {
     const obj = value as Record<string, unknown>;
     if (obj.type === "element") {
-      return <RenderNode node={obj as unknown as ElementNode} />;
+      const node = obj as unknown as ElementNode;
+      // Screens mount fresh: a list and a form of the same shape must not share local state.
+      return <RenderNode key={node.screenId} node={node} />;
     }
   }
 
@@ -378,7 +380,7 @@ function RendererContent({ hidden, ...props }: RendererContentSlotProps) {
       hidden={hidden || query.errors.length > 0}
       dimmed={query.isLoading}
     >
-      <RenderNode node={root} />
+      <RenderNode key={root.screenId} node={root} />
     </View>
   );
 }
@@ -420,7 +422,7 @@ function DefaultRendererContent() {
     <View aria-busy={query.isLoading} style={{ position: "relative" }}>
       {query.isLoading && (queryLoader ?? <Spinner />)}
       <View dimmed={query.isLoading}>
-        <RenderNode node={root} />
+        <RenderNode key={root.screenId} node={root} />
       </View>
     </View>
   );

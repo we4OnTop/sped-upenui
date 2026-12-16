@@ -4,6 +4,19 @@
 
 import { T, type Token } from "./tokens";
 
+/** A letter of any script or `_`: what a name starts with, e.g. `größe`. */
+const isLetter = (c: string) =>
+  (c >= "a" && c <= "z") ||
+  (c >= "A" && c <= "Z") ||
+  c === "_" ||
+  (c > "\x7f" && /^\p{L}/u.test(c));
+
+/** What a name goes on with. `\p{M}` is the accent of a letter written as two characters. */
+const isNamePart = (c: string) =>
+  isLetter(c) || (c >= "0" && c <= "9") || (c > "\x7f" && /^\p{M}/u.test(c));
+
+const isUpper = (c: string) => (c >= "A" && c <= "Z") || (c > "\x7f" && /^\p{Lu}/u.test(c));
+
 /**
  * Tokenize an openui-lang source string into a flat token array.
  *
@@ -304,39 +317,18 @@ export function tokenize(src: string): Token[] {
     }
 
     // ── State variable: $identifier ───────────────────────────────────
-    if (
-      c === "$" &&
-      i + 1 < n &&
-      ((src[i + 1] >= "a" && src[i + 1] <= "z") ||
-        (src[i + 1] >= "A" && src[i + 1] <= "Z") ||
-        src[i + 1] === "_")
-    ) {
+    if (c === "$" && i + 1 < n && isLetter(src[i + 1])) {
       const start = i;
       i++; // skip $
-      while (
-        i < n &&
-        ((src[i] >= "a" && src[i] <= "z") ||
-          (src[i] >= "A" && src[i] <= "Z") ||
-          (src[i] >= "0" && src[i] <= "9") ||
-          src[i] === "_")
-      )
-        i++;
+      while (i < n && isNamePart(src[i])) i++;
       tokens.push({ t: T.StateVar, v: src.slice(start, i), start });
       continue;
     }
 
     // ── Keyword or identifier ─────────────────────────────────────────
-    const isAlpha = (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_";
-    if (isAlpha) {
+    if (isLetter(c)) {
       const start = i;
-      while (
-        i < n &&
-        ((src[i] >= "a" && src[i] <= "z") ||
-          (src[i] >= "A" && src[i] <= "Z") ||
-          (src[i] >= "0" && src[i] <= "9") ||
-          src[i] === "_")
-      )
-        i++;
+      while (i < n && isNamePart(src[i])) i++;
       const word = src.slice(start, i);
       if (word === "true") {
         tokens.push({ t: T.True });
@@ -351,7 +343,7 @@ export function tokenize(src: string): Token[] {
         continue;
       }
       // PascalCase → component type name; lowercase → variable reference
-      const kind = c >= "A" && c <= "Z" ? T.Type : T.Ident;
+      const kind = isUpper(c) ? T.Type : T.Ident;
       tokens.push({ t: kind, v: word, start });
       continue;
     }

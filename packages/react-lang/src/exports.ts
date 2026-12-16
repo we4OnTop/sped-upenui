@@ -62,6 +62,7 @@ export { mergeStatements } from "@openuidev/lang-core";
 // openui-lang context hooks (for use inside component renderers)
 export {
   FormNameContext,
+  useCurrentScreen,
   useFormName,
   useGetFieldValue,
   useIsQueryLoading,

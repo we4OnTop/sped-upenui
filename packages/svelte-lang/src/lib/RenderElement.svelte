@@ -87,7 +87,14 @@
   {:else if typeof value === "string" || typeof value === "number" || typeof value === "boolean"}
     {String(value)}
   {:else if isElementNode(value)}
-    <RenderNode node={value} />
+    {#if value.screenId}
+      <!-- Screens mount fresh: a list and a form of the same shape must not share local state. -->
+      {#key value.screenId}
+        <RenderNode node={value} />
+      {/key}
+    {:else}
+      <RenderNode node={value} />
+    {/if}
   {/if}
 {/snippet}
 

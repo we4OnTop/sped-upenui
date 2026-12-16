@@ -34,7 +34,7 @@ Fixtures: `grammar/*-fence-*`, `grammar/*-comment-*`
 
 #### Identifiers
 
-Identifiers match `[a-zA-Z_][a-zA-Z0-9_]*`. An uppercase first letter makes a component name. A lowercase letter or `_` makes a reference.
+Identifiers match `[\p{L}_][\p{L}\p{M}0-9_]*`, where `\p{L}` is a letter of any script and `\p{M}` a combining mark: `größe` is one name. The names after `@` are ASCII. An uppercase first letter makes a component name. Any other letter or `_` makes a reference.
 
 ```ebnf
 identifier    = ( letter | "_" ) { letter | digit | "_" } ;
@@ -54,8 +54,8 @@ The only keywords are `true`, `false`, and `null`.
 | --- | --- |
 | Keyword literals | `true`, `false`, `null` |
 | Reserved call forms | `Query`, `Mutation`, `Action` |
-| Built-in functions | `@Count`, `@First`, `@Last`, `@Sum`, `@Avg`, `@Min`, `@Max`, `@Filter`, `@Sort`, `@Round`, `@Abs`, `@Floor`, `@Ceil`, `@Each` |
-| Actions | `@Set`, `@Reset`, `@Run`, `@ToAssistant`, `@OpenUrl` |
+| Built-in functions | `@Count`, `@First`, `@Last`, `@Sum`, `@Avg`, `@Min`, `@Max`, `@Filter`, `@Sort`, `@Round`, `@Abs`, `@Floor`, `@Ceil`, `@Each`, `@Outlet` |
+| Actions | `@Set`, `@Reset`, `@Run`, `@ToAssistant`, `@OpenUrl`, `@Go`, `@Back` |
 | State prefix | every `$name` |
 
 `Query` and `Mutation` are statement forms. `Action` is an expression form (section 2.1). None of them is a component.
@@ -90,7 +90,7 @@ Fixtures: `grammar/*-lex-*`
 
 ### 1.4 Statements
 
-A statement is `name = expression` (section 1.6). The name is a reference, component, or state name. A line without this shape is skipped without an error.
+A statement is `name = expression`, or `Name(params) = expression` for a template (section 3.7). The name is a reference, component, or state name. A line without this shape is skipped without an error.
 
 A statement continues past a newline when:
 
@@ -151,7 +151,8 @@ Fixtures: `grammar/*-expr-*`, `grammar/*-member-digits-*`
 
 ```ebnf
 program        = statement { newline statement } ;
-statement      = ( identifier | state_name ) "=" expression ;
+statement      = ( identifier | state_name | template_head ) "=" expression ;
+template_head  = ComponentName "(" [ reference { [ "," ] reference } ] ")" ;
 expression     = ternary ;
 ternary        = or [ "?" ternary ":" ternary ] ;
 or             = and { "||" and } ;
@@ -182,7 +183,7 @@ Fixtures: `grammar/`
 
 ### 2.1 Statement kinds
 
-Each statement is classified in this order:
+A statement with a parameter list is a **template** (section 3.7). Every other statement is classified in this order, after its template calls are expanded:
 
 1. `Query(...)` as the whole right side: a **query statement**.
 2. `Mutation(...)` as the whole right side: a **mutation statement**.
@@ -323,6 +324,18 @@ A library declares extra functions in its `functions` list ([prompt.md](./prompt
 
 Fixtures: `evaluation/*-function-*`, `errors/*-unknown-function-*`, `errors/*-function-literal-*`
 
+### 3.7 Templates
+
+`Name(a, b) = expression` defines a template. A call `Name(x, y)` evaluates as a copy of the expression with each parameter replaced by its argument. Clients without templates skip the definition (section 1.4) and report its calls as `unknown-component`.
+
+- Arguments map by position. A missing argument is null, and extra arguments report `excess-args`. An argument may be any expression, a `$variable` or a screen name included, and keeps the meaning it has where the call is written.
+- Names in the expression that are not parameters refer to statements, never to a loop variable around the call.
+- A template shadows a library component of the same name, except inside its own expansion, where the name means the component. With no such component, a template that reaches itself reports `template-recursion` and the inner call evaluates to null. Clients SHOULD limit the total size of expansions, with the same code.
+- Expansion happens before everything else in this document, so a template may stand for a `Query` or `Mutation` statement.
+- A template no rendered statement calls is an orphan. The edit merge (section 7) treats a call as a reference to the template.
+
+Fixtures: none in `spec/fixtures/1.0/`.
+
 ## 4. Streaming
 
 A client MUST accept input a chunk at a time and produce a valid render after every chunk.
@@ -459,7 +472,22 @@ Events reach the host in one shape:
 
 Fixtures: `actions/*-several-actions`, `actions/*-one-action*`, `actions/*-event-*`, `actions/*-custom-*`, `actions/*-action-list-*`
 
-### 6.4 Tool resolution
+### 6.4 Screens
+
+A **screen** is a value statement named by `@Outlet` or `@Go` and reachable from the entry.
+
+- `@Outlet(home)` evaluates to the current screen: the one `$screen` names, or `home` when it names none. `$screen` is declared with the default `home` unless the program declares it. An `@Outlet` inside a screen evaluates to null.
+- `@Go(screen, params?)` opens a screen. `params` is an object, evaluated when the action runs, and each key sets the `$variable` of that name. It records the values it replaces in `$back`. When nothing would change, it does nothing.
+- `@Back()` restores the values the last `@Go` replaced. With no record, it resets `$screen`.
+- In a program with screens, a screen name compared with `$screen` by `==` or `!=` means its name: `$screen == home`.
+- With no `@Outlet`, the entry is the home screen, and other screens replace it.
+- A name that is not a value statement reports `unknown-screen`. The action does nothing, and the outlet evaluates to null.
+- A query that only screens read runs when one of them is first open. While none of them is open, it keeps its result and does not run on a timer or on state changes; `@Run` still runs it if it has run before. `@Run(query)` does not count as reading the query.
+- After a mutation succeeds, the next change of the screen runs again every query that the new screen or the page around it reads and that has not run since.
+
+Fixtures: none in `spec/fixtures/1.0/`.
+
+### 6.5 Tool resolution
 
 The host supplies tools as a map of async functions keyed by name, or as an MCP client. Tool names are case-sensitive. A missing tool fails the query or mutation with `tool-not-found` and a hint listing the tools. It MUST NOT crash the host.
 
@@ -499,6 +527,8 @@ A **fatal** error means nothing renders. Any other error leaves the rest of the 
 | `excess-args` | parser | More arguments than props | Extra arguments dropped, component renders |
 | `inline-reserved` | parser | `Query` or `Mutation` in a value position | Expression evaluates to nothing |
 | `unknown-function` | parser | `@Name` is not a built-in, an action, or a custom function | The call evaluates to null. The statement is kept |
+| `template-recursion` | parser | A template reaches itself, or templates expand to too much (section 3.7) | The call evaluates to null |
+| `unknown-screen` | parser | `@Go` or `@Outlet` names no value statement (section 6.4) | The action does nothing; the outlet is null |
 | `query-cycle` | parser | Queries read each other's results (section 6.1) | The queries in the cycle do not run and keep their defaults |
 | `no-root` | parser, runtime | No usable entry (section 2.2), stream complete. `runtime` when a `root` expression such as a ternary gives no component | Non-fatal when the fallback entry renders. Fatal otherwise |
 | `parse-failed` | parser | The response has text but yields no statements | Fatal |

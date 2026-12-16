@@ -1,6 +1,7 @@
 import { walkAST, type ASTNode } from "./ast";
 import { getCallDefs, RESERVED_CALLS } from "./builtins";
 import { parsedStatements } from "./parser";
+import { comparedScreen } from "./screens";
 import { serializeASTNode } from "./serialize";
 import type { ParseResult } from "./types";
 
@@ -111,6 +112,8 @@ function build(result: ParseResult): ProgramSources | null {
     walkAST(start, (node) => {
       if (skipped.has(node)) return;
       if (isAction(node)) return skip(node);
+      const screen = result.screens && comparedScreen(node, statements);
+      if (screen) skipped.add(screen);
       if (node.k === "Comp" && isComponent(node)) {
         if (node.componentId) out.components.add(node.componentId);
         return skip(node);

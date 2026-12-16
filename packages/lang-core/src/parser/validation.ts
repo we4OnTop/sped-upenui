@@ -139,6 +139,8 @@ export type ValidationIssue =
   | { code: "excess-args"; declared: number; got: number }
   | { code: "unknown-function" }
   | { code: "query-cycle"; cycle: string[] }
+  | { code: "template-recursion"; reason: "self" | "size" }
+  | { code: "unknown-screen"; names?: string }
   | { code: "no-root"; reason: "missing" | "not-component" | "fallback" };
 
 function validationMessage(component: string, path: string, issue: ValidationIssue): string {
@@ -159,6 +161,12 @@ function validationMessage(component: string, path: string, issue: ValidationIss
       return `Unknown function "@${component}": not a built-in or action step. The call evaluates to null`;
     case "query-cycle":
       return `Queries ${issue.cycle.join(", ")} read each other's results, so none of them can run first. They do not run`;
+    case "template-recursion":
+      return issue.reason === "self"
+        ? `Template ${component} uses itself. The inner call renders nothing`
+        : `Templates expand to too much content. ${component} and later template calls render nothing`;
+    case "unknown-screen":
+      return `@Go and @Outlet take the name of a screen, but ${issue.names ? `"${component}" is a ${issue.names}. Give the screen a name of its own` : `there is no statement "${component}"`}`;
     case "no-root":
       if (issue.reason === "not-component") return "root does not evaluate to a component";
       if (issue.reason === "fallback") {

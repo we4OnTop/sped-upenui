@@ -13,7 +13,9 @@
     {#if renderer.query.isLoading}
       {#if renderer.queryLoader}{@render renderer.queryLoader()}{:else}<Spinner />{/if}
     {/if}<div style:opacity={renderer.query.isLoading ? 0.7 : 1} style:transition="opacity 0.2s ease">
-      <RenderNode node={renderer.root} />
+      {#key renderer.root.screenId}
+        <RenderNode node={renderer.root} />
+      {/key}
     </div>
   </div>
 {/if}

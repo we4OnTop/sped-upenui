@@ -1,0 +1,112 @@
+root = AppShell("Werkhof", [NavItem("Überblick", @Go(home), "Dashboard"), NavItem("Aufträge", @Go(jobs), "Assignment"), NavItem("Wochenplan", @Go(plan), "CalendarMonth"), NavItem("Board", @Go(board), "ViewKanban"), NavItem("Kunden", @Go(customers), "People"), NavItem("Lager", @Go(stock), "Inventory"), NavItem("Rechnungen", @Go(invoices), "Receipt"), NavItem("Team", @Go(team), "Group"), NavItem("Einstellungen", @Go(settings), "Settings")], Stack([@Outlet(home), Snackbar($msg, $ok), $bad && why ? Snackbar(why, $bad, "error") : null]), [], "#1f5f8b", "de", {id: "Nummer", title: "Titel", customer: "Kunde", priority: "Priorität", status: "Status", technician: "Person", date: "Datum", time: "Uhrzeit", wishDate: "Wunschtermin", description: "Beschreibung", report: "Bericht", invoiceId: "Rechnung", name: "Name", type: "Art", email: "E-Mail", phone: "Telefon", street: "Straße", city: "Ort", since: "Kunde seit", openJobs: "Offene Aufträge", stock: "Bestand", min: "Mindestbestand", price: "Preis", value: "Wert", low: "Knapp", qty: "Menge", total: "Gesamtbetrag", hours: "Stunden", note: "Notiz", dueDate: "Fällig am", net: "Netto", discount: "Rabatt", discountAmount: "Rabattbetrag", vat: "Mehrwertsteuer", paidAt: "Bezahlt am", reminders: "Mahnstufe", skill: "Fachgebiet", jobs: "Einsätze", load: "Auslastung", absent: "Abwesend", company: "Firmenname", hourlyRate: "Stundensatz (€)", dueDays: "Zahlungsziel (Tage)", notifyCustomer: "Kunden benachrichtigen", notifyTechnician: "Technik benachrichtigen"})
+$msg = ""
+$ok = false
+$bad = false
+$op = ""
+$jid = null
+$cid = null
+$iid = null
+$pid = null
+$mid = null
+$tid = null
+$abs = false
+$st = "alle"
+$pr = "alle"
+$q = ""
+$istat = "alle"
+$low = "alle"
+$week = 0
+$to = null
+$sel = []
+$step = 0
+$kid = null
+$title = ""
+$desc = ""
+$prio = "normal"
+$wish = ""
+$nc = null
+$ncOpen = false
+$cd = null
+$cdOpen = false
+$ed = null
+$edOpen = false
+$xOpen = false
+$why = ""
+$sOpen = false
+$who = null
+$day = ""
+$at = ""
+$fOpen = false
+$rep = ""
+$stars = null
+$bOpen = false
+$disc = 0
+$due = 14
+$part = null
+$qty = 1
+$hrs = null
+$note = ""
+$rOpen = false
+$rq = null
+$pOpen = false
+$np = null
+$set = null
+dash = Query("get_dashboard", {}, {openJobs: 0, jobsToday: 0, overdueAmount: 0, revenue: 0, revenueChange: 0, months: [], byStatus: [], today: [], lowStock: []})
+jl = Query("list_jobs", {status: $st, priority: $pr, search: $q}, {rows: []})
+bl = Query("list_jobs", {}, {rows: []})
+job = Query("get_job", {id: $jid}, {id: "", title: "", customer: "", status: "", customerId: "", rating: 0, labor: 0, materialCost: 0, net: 0, invoiceId: "", material: [], times: [], history: []})
+wk = Query("get_week", {week: $week}, {label: "", days: []})
+cl = Query("list_customers", {}, {rows: []})
+cu = Query("get_customer", {id: $cid}, {id: "", name: "", revenue: 0, unpaid: 0, jobs: [], invoices: []})
+pl = Query("list_parts", {}, {rows: []})
+il = Query("list_invoices", {status: $istat}, {rows: []})
+od = Query("list_invoices", {status: "überfällig"}, {rows: []})
+inv = Query("get_invoice", {id: $iid}, {id: "", status: "", jobId: "", customer: "", customerId: ""})
+tl = Query("list_technicians", {}, {rows: []})
+cfg = Query("get_settings", {}, {company: "", hourlyRate: 0, vat: 0, dueDays: 14, notifyCustomer: false, notifyTechnician: false})
+cj = Mutation("create_job", {customerId: $kid, title: $title, description: $desc, priority: $prio, wishDate: $wish})
+uj = Mutation("update_job", $ed)
+xj = Mutation("cancel_job", {id: $jid, reason: $why})
+sj = Mutation("schedule_job", {id: $jid, technicianId: $who, date: $day, time: $at})
+begin = Mutation("move_job", {id: $jid, status: "in Arbeit"})
+mv = Mutation("move_job", {id: $jid, status: $to})
+am = Mutation("add_material", {jobId: $jid, partId: $part, qty: $qty})
+rm = Mutation("remove_material", {jobId: $jid, id: $mid})
+tm = Mutation("add_time", {jobId: $jid, hours: $hrs, note: $note})
+fin = Mutation("complete_job", {id: $jid, report: $rep, rating: $stars})
+cc = Mutation("create_customer", $nc)
+uc = Mutation("update_customer", $cd)
+dc = Mutation("delete_customer", {id: $cid})
+cp = Mutation("create_part", $np)
+rs = Mutation("receive_stock", {id: $pid, qty: $rq})
+ci = Mutation("create_invoice", {jobId: $jid, discount: $disc, dueDays: $due})
+pay = Mutation("pay_invoice", {id: $iid})
+rem = Mutation("remind_invoices", {ids: $sel})
+sa = Mutation("set_absence", {id: $tid, absent: $abs})
+us = Mutation("update_settings", $set)
+why = $op == "cj" ? cj.error : $op == "uj" ? uj.error : $op == "xj" ? xj.error : $op == "sj" ? sj.error : $op == "begin" ? begin.error : $op == "mv" ? mv.error : $op == "am" ? am.error : $op == "rm" ? rm.error : $op == "tm" ? tm.error : $op == "fin" ? fin.error : $op == "cc" ? cc.error : $op == "uc" ? uc.error : $op == "dc" ? dc.error : $op == "cp" ? cp.error : $op == "rs" ? rs.error : $op == "ci" ? ci.error : $op == "pay" ? pay.error : $op == "rem" ? rem.error : $op == "sa" ? sa.error : $op == "us" ? us.error : null
+prios = ["niedrig", "normal", "hoch", "notfall"]
+cf = ["name*", "email*:email", "type:privat|gewerbe", "phone:tel", "street", "city"]
+newJob = Action([@Reset($kid, $title, $desc, $prio, $wish, $step), @Go(add)])
+home = Page("Tagesüberblick", [Grid([Kpi("Offene Aufträge", dash.openJobs, "number", null, "Assignment"), Kpi("Einsätze heute", dash.jobsToday, "number", null, "Event"), Kpi("Überfälliger Betrag", dash.overdueAmount, "EUR", null, "Warning"), Kpi("Umsatz im Monat", dash.revenue, "EUR", dash.revenueChange, "Payments")], 4), Stack([Button("Überfällige Rechnungen ansehen", @Go(invoices, {istat: "überfällig"}), "outlined", "ArrowForward")], "row"), Grid([BarChart(dash.months, "month", ["revenue:EUR=Umsatz", "material:EUR=Materialkosten"], "Letzte sechs Monate"), PieChart(dash.byStatus, "status", "count", "Aufträge nach Status")], [2, 1]), DataTable(dash.today, ["time", "title", "customer", "technician", "status:tag"], $jid, @Go(detail), "Einsätze heute"), DataTable(dash.lowStock, ["name", "stock", "min", "price:EUR"], $pid, @Go(stock, {low: "knapp"}), "Unter Mindestbestand")])
+jobs = Page("Aufträge", [Stack([Select("Status", ["alle", "neu", "geplant", "in Arbeit", "erledigt", "abgerechnet", "storniert"], $st), Select("Priorität", ["alle", "niedrig", "normal", "hoch", "notfall"], $pr), SearchField($q, "Suchen …"), Button("Filter zurücksetzen", @Reset($st, $pr, $q), "text", "Refresh")], "row"), @Count(jl.rows) == 0 ? EmptyState("Keine Treffer", "Zu diesen Filtern gibt es keine Aufträge.", "Search") : DataTable(jl.rows, ["id", "title", "customer", "priority:tag", "status:tag", "technician", "date:date"], $jid, @Go(detail))], [Button("Neuer Auftrag", newJob, "contained", "Add")])
+ncDlg = Dialog("Neuer Kunde", $ncOpen, [RecordForm($nc, cf, [Button("Kunde speichern", Action([@Set($op, "cc"), @Set($bad, true), @Run(cc), @Set($bad, false), @Set($kid, cc.data.id), @Run(cl), @Reset($nc), @Set($ncOpen, false), @Set($msg, "Kunde angelegt"), @Set($ok, true)]))])])
+add = Page("Neuer Auftrag", [Stepper([Step("Kunde", [Autocomplete("Kunde*", cl.rows, $kid), Stack([Button("Neuer Kunde", @Set($ncOpen, true), "outlined", "Add")], "row")]), Step("Problem", [TextField("Titel*", $title), TextField("Beschreibung", $desc, "multiline"), Select("Priorität", prios, $prio), TextField("Wunschtermin", $wish, "date")]), Step("Prüfen", [Details({customer: @First(@Filter(cl.rows, "id", "==", $kid)).name, title: $title, description: $desc, priority: $prio, wishDate: $wish}, ["customer", "title", "description", "priority:tag", "wishDate:date"], "Zusammenfassung"), $kid && $title ? Button("Auftrag anlegen", Action([@Set($op, "cj"), @Set($bad, true), @Run(cj), @Set($bad, false), @Reset($kid, $title, $desc, $prio, $wish, $step, $st, $pr, $q), @Set($msg, "Auftrag angelegt"), @Set($ok, true), @Go(jobs)])) : Alert("Bitte Kunde und Titel angeben.", "warning")])], $step), ncDlg])
+live = job.status == "neu" || job.status == "geplant" || job.status == "in Arbeit"
+work = job.status == "in Arbeit"
+detail = Page(job.title, [Stack([Text("Kunde:"), Link(job.customer, @Go(customer, {cid: job.customerId})), Chip(job.status), Chip(job.priority)], "row"), Grid([Kpi("Arbeit", job.labor, "EUR"), Kpi("Material", job.materialCost, "EUR"), Kpi("Netto", job.net, "EUR")], 3), Tabs([Tab("Stammdaten", [Details(job, ["id", "title", "customer", "description", "priority:tag", "status:tag", "wishDate:date", "date:date", "time", "technician", "report", "invoiceId"]), job.rating > 0 ? Rating("Zufriedenheit", job.rating, true) : null]), Tab("Material", [work ? Form([Autocomplete("Artikel*", @Each(pl.rows, "p", {value: p.id, label: p.name + " (" + p.stock + " auf Lager)"}), $part), TextField("Menge*", $qty, "number", {min: 1})], [Button("Material buchen", Action([@Set($op, "am"), @Set($bad, true), @Run(am), @Set($bad, false), @Run(job), @Run(pl), @Reset($part, $qty), @Set($msg, "Material gebucht"), @Set($ok, true)]))]) : null, DataTable(job.material, ["name", "qty", "price:EUR", "total:EUR"], $mid, null, "Gebuchtes Material", [], work ? [ConfirmButton("Entfernen", Action([@Set($op, "rm"), @Set($bad, true), @Run(rm), @Set($bad, false), @Run(job), @Run(pl), @Set($msg, "Buchung entfernt"), @Set($ok, true)]), "Diese Buchung wirklich entfernen?", "Delete")] : [])]), Tab("Arbeitszeit", [work ? Form([TextField("Stunden*", $hrs, "number", {min: 0.25, max: 12}), TextField("Notiz", $note)], [Button("Zeit erfassen", Action([@Set($op, "tm"), @Set($bad, true), @Run(tm), @Set($bad, false), @Run(job), @Reset($hrs, $note), @Set($msg, "Arbeitszeit erfasst"), @Set($ok, true)]))]) : null, DataTable(job.times, ["date:date", "technician", "hours:number", "note"])]), Tab("Verlauf", [Timeline(@Each(job.history, "h", TimelineItem(h.text, h.time)))])]), schedDlg, doneDlg, editDlg, cancelDlg, billDlg], [job.status == "neu" || job.status == "geplant" ? Button("Einplanen", Action([@Set($who, @First(@Filter(@Filter(tl.rows, "absent", "==", false), "id", "==", job.technicianId)).id), @Set($day, job.date ? job.date : job.wishDate), @Set($at, job.time), @Set($sOpen, true)]), "contained", "Event") : null, job.status == "geplant" ? Button("Arbeit beginnen", Action([@Set($op, "begin"), @Set($bad, true), @Run(begin), @Set($bad, false), @Run(job), @Set($msg, "Auftrag ist in Arbeit"), @Set($ok, true)]), "contained", "PlayArrow") : null, work ? Button("Abschließen", Action([@Reset($rep, $stars), @Set($fOpen, true)]), "contained", "CheckCircle") : null, live ? Button("Bearbeiten", Action([@Reset($ed), @Set($edOpen, true)]), "outlined", "Edit") : null, live ? Button("Stornieren", Action([@Reset($why), @Set($xOpen, true)]), "outlined", "Cancel", "error") : null, job.status == "erledigt" ? Button("Rechnung erstellen", Action([@Set($disc, 0), @Set($due, cfg.dueDays), @Set($bOpen, true)]), "contained", "Receipt") : null, job.invoiceId ? Button("Rechnung ansehen", @Go(invoice, {iid: job.invoiceId}), "outlined", "Receipt") : null])
+schedDlg = Dialog("Auftrag einplanen", $sOpen, [Form([Select("Person*", @Filter(tl.rows, "absent", "==", false), $who), TextField("Tag*", $day, "date"), TextField("Uhrzeit*", $at, "time")], [Button("Einplanen", Action([@Set($op, "sj"), @Set($bad, true), @Run(sj), @Set($bad, false), @Run(job), @Set($sOpen, false), @Set($msg, "Auftrag eingeplant"), @Set($ok, true)]))])])
+doneDlg = Dialog("Auftrag abschließen", $fOpen, [Form([TextField("Bericht*", $rep, "multiline"), Rating("Zufriedenheit des Kunden*", $stars)], [Button("Abschließen", Action([@Set($op, "fin"), @Set($bad, true), @Run(fin), @Set($bad, false), @Run(job), @Set($fOpen, false), @Set($msg, "Auftrag abgeschlossen"), @Set($ok, true)]))])])
+editDlg = Dialog("Auftrag bearbeiten", $edOpen, [RecordForm($ed, ["title*", "description:multiline", "priority:niedrig|normal|hoch|notfall", "wishDate:date"], [Button("Speichern", Action([@Set($op, "uj"), @Set($bad, true), @Run(uj), @Set($bad, false), @Run(job), @Set($edOpen, false), @Set($msg, "Auftrag geändert"), @Set($ok, true)]))], job)])
+cancelDlg = Dialog("Auftrag stornieren", $xOpen, [Form([TextField("Grund*", $why, "multiline")], [Button("Auftrag stornieren", Action([@Set($op, "xj"), @Set($bad, true), @Run(xj), @Set($bad, false), @Run(job), @Set($xOpen, false), @Set($msg, "Auftrag storniert"), @Set($ok, true)]), "contained", "Cancel", "error")])])
+rest = job.net - job.net * $disc / 100
+billDlg = Dialog("Rechnung erstellen", $bOpen, [Form([TextField("Rabatt in %", $disc, "number", {min: 0, max: 50}), TextField("Zahlungsziel in Tagen*", $due, "number", {min: 0})], [Button("Rechnung erstellen", Action([@Set($op, "ci"), @Set($bad, true), @Run(ci), @Set($bad, false), @Set($bOpen, false), @Set($msg, "Rechnung erstellt"), @Set($ok, true), @Go(invoice, {iid: ci.data.id})]))]), Details({net: job.net, discountAmount: @Round(job.net * $disc / 100, 2), vat: @Round(rest * cfg.vat / 100, 2), total: @Round(rest + rest * cfg.vat / 100, 2)}, ["net:EUR", "discountAmount:EUR", "vat:EUR", "total:EUR"], "Vorschau")])
+plan = Page("Wochenplan", [Stack([Button("Zurückblättern", @Set($week, $week - 1), "outlined", "ArrowBack"), Button("Diese Woche", @Set($week, 0), "text"), Button("Vorblättern", @Set($week, $week + 1), "outlined", "ArrowForward"), Text(wk.label, "heading")], "row"), Grid(@Each(wk.days, "d", Card([@Count(d.jobs) == 0 ? Text("frei", "body", "secondary") : List(@Each(d.jobs, "j", ListItem(j.time + " · " + j.title, j.technician + " · " + j.customer, null, @Go(detail, {jid: j.id}))))], d.name, d.date)), 5)])
+board = Page("Auftragsboard", [Board(bl.rows, "status", ["neu", "geplant", "in Arbeit", "erledigt"], ["title", "customer", "technician", "priority:tag"], $jid, @Go(detail), $to, Action([@Set($op, "mv"), @Set($bad, true), @Run(mv), @Set($bad, false), @Run(bl), @Set($msg, "Status geändert"), @Set($ok, true)]))])
+customers = Page("Kunden", [DataTable(cl.rows, ["name", "type:tag", "city", "phone", "email:email", "openJobs:number"], $cid, @Go(customer)), ncDlg], [Button("Neuer Kunde", @Set($ncOpen, true), "contained", "Add")])
+customer = Page(cu.name, [Grid([Kpi("Umsatz", cu.revenue, "EUR"), Kpi("Unbezahlt", cu.unpaid, "EUR")]), Details(cu, ["name", "type:tag", "email:email", "phone", "street", "city", "since:date"], "Kontaktdaten"), DataTable(cu.jobs, ["id", "title", "status:tag", "priority:tag", "date:date"], $jid, @Go(detail), "Aufträge"), DataTable(cu.invoices, ["id", "date:date", "dueDate:date", "total:EUR", "status:tag"], $iid, @Go(invoice), "Rechnungen"), Dialog("Kunde bearbeiten", $cdOpen, [RecordForm($cd, cf, [Button("Speichern", Action([@Set($op, "uc"), @Set($bad, true), @Run(uc), @Set($bad, false), @Run(cu), @Set($cdOpen, false), @Set($msg, "Kunde geändert"), @Set($ok, true)]))], cu)])], [Button("Bearbeiten", Action([@Reset($cd), @Set($cdOpen, true)]), "outlined", "Edit"), ConfirmButton("Löschen", Action([@Set($op, "dc"), @Set($bad, true), @Run(dc), @Set($bad, false), @Set($msg, "Kunde gelöscht"), @Set($ok, true), @Go(customers)]), "Diesen Kunden wirklich löschen?", "Delete")])
+stock = Page("Lager", [Kpi("Gesamtwert des Lagers", @Sum(pl.rows.value), "EUR", null, "Inventory"), ToggleButtons([{value: "alle", label: "Alle Artikel"}, {value: "knapp", label: "Unter Mindestbestand"}], $low), DataTable($low == "knapp" ? @Filter(pl.rows, "low", "==", true) : pl.rows, ["name", "stock:number", "min:number", "price:EUR", "value:EUR", "low:bool"], $pid, null, "Artikel", [], [Button("Wareneingang", Action([@Reset($rq), @Set($rOpen, true)]), "text", "Add")]), Dialog("Wareneingang", $rOpen, [Text(@First(@Filter(pl.rows, "id", "==", $pid)).name, "heading"), Form([TextField("Menge*", $rq, "number", {min: 1})], [Button("Eingang buchen", Action([@Set($op, "rs"), @Set($bad, true), @Run(rs), @Set($bad, false), @Run(pl), @Set($rOpen, false), @Set($msg, "Wareneingang gebucht"), @Set($ok, true)]))])]), Dialog("Neuer Artikel", $pOpen, [RecordForm($np, ["name*", "price*:number=Preis (€)", "stock:number", "min:number"], [Button("Artikel anlegen", Action([@Set($op, "cp"), @Set($bad, true), @Run(cp), @Set($bad, false), @Run(pl), @Reset($np), @Set($pOpen, false), @Set($msg, "Artikel angelegt"), @Set($ok, true)]))])])], [Button("Neuer Artikel", @Set($pOpen, true), "contained", "Add")])
+invoices = Page("Rechnungen", [ToggleButtons(["alle", "offen", "überfällig", "bezahlt"], $istat), Kpi("Summe der angezeigten Rechnungen", @Sum(il.rows.total), "EUR"), DataTable(il.rows, ["id", "customer", "date:date", "dueDate:date", "total:EUR", "status:tag", "reminders:number"], $iid, @Go(invoice)), @Count(od.rows) > 0 ? Card([CheckboxGroup("Überfällige Rechnungen", @Each(od.rows, "r", {value: r.id, label: r.id + " · " + r.customer + " · Mahnstufe " + r.reminders}), $sel), Text(@Count($sel) + " Rechnung(en) ausgewählt")], "Sammelmahnung", null, [Button("Alle auswählen", @Set($sel, od.rows.id), "text"), @Count($sel) > 0 ? ConfirmButton(@Count($sel) + " Rechnung(en) mahnen", Action([@Set($op, "rem"), @Set($bad, true), @Run(rem), @Set($bad, false), @Run(od), @Run(il), @Set($msg, rem.data.count + " Mahnung(en) verschickt. Die neue Mahnstufe steht in der Liste."), @Set($ok, true), @Reset($sel)]), "Ausgewählte Rechnungen (" + @Count($sel) + ") jetzt mahnen?", "Send") : null]) : null])
+invoice = Page("Rechnung " + inv.id, [Stack([Text("Kunde:"), Link(inv.customer, @Go(customer, {cid: inv.customerId}))], "row"), Details(inv, ["id", "customer", "date:date", "dueDate:date", "status:tag", "net:EUR", "discount:percent", "discountAmount:EUR", "vat:EUR", "total:EUR", "paidAt:date", "reminders:number"], "Rechnung")], [inv.status == "offen" || inv.status == "überfällig" ? Button("Als bezahlt markieren", Action([@Set($op, "pay"), @Set($bad, true), @Run(pay), @Set($bad, false), @Run(inv), @Set($msg, "Rechnung als bezahlt markiert"), @Set($ok, true)]), "contained", "Check") : null, Button("Zum Auftrag", @Go(detail, {jid: inv.jobId}), "outlined", "Assignment")])
+team = Page("Team", [BarChart(tl.rows, "name", "load:percent", "Auslastung diese Woche"), DataTable(tl.rows, ["name", "skill", "jobs:number", "load:percent", "absent:bool", Column("Aktion", @Each(tl.rows, "p", Button(p.absent ? "Zurückmelden" : "Abwesend melden", Action([@Set($tid, p.id), @Set($abs, !p.absent), @Set($op, "sa"), @Set($bad, true), @Run(sa), @Set($bad, false), @Run(tl), @Set($msg, "Abwesenheit geändert"), @Set($ok, true)]), "outlined")))])])
+settings = Page("Einstellungen", [RecordForm($set, ["company*", "hourlyRate*:number", "vat*:number=Mehrwertsteuer (%)", "dueDays*:number", "notifyCustomer:bool", "notifyTechnician:bool"], [Button("Speichern", Action([@Set($op, "us"), @Set($bad, true), @Run(us), @Set($bad, false), @Run(cfg), @Set($msg, "Einstellungen gespeichert"), @Set($ok, true)]))], cfg)])

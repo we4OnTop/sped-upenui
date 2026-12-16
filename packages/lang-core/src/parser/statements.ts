@@ -8,6 +8,8 @@ export interface RawStmt {
   id: string;
   /** Token type of the LHS identifier — used to classify statement kind */
   idTokenType: T;
+  /** Parameter names of a template statement: `Kpi(label, value) = ...`. */
+  params?: string[];
   tokens: Token[];
   /** Source offsets: `start` at the identifier, `end` at the newline (or end of input) closing the statement. */
   start?: number;
@@ -62,9 +64,25 @@ export function autoClose(input: string): { text: string; wasIncomplete: boolean
 }
 
 /**
+ * Read a template's parameter list, `(label, value)`, starting at its `(`.
+ * Null when the tokens are anything else, so the line is skipped like any non-statement.
+ */
+function readParams(tokens: Token[], start: number): { params: string[]; end: number } | null {
+  const params: string[] = [];
+  for (let pos = start + 1; pos < tokens.length; pos++) {
+    const tok = tokens[pos];
+    if (tok.t === T.RParen) return { params, end: pos + 1 };
+    if (tok.t === T.Ident || tok.t === T.StateVar) params.push(tok.v as string);
+    else if (tok.t !== T.Comma) return null;
+  }
+  return null;
+}
+
+/**
  * Splits the flat token stream into individual statements.
  *
- * Each statement has the form `identifier = expression`. Statements are
+ * Each statement has the form `identifier = expression`, or `Name(params) = expression`
+ * for a template. Statements are
  * separated by newlines at depth 0 (newlines inside brackets are ignored).
  *
  * Accepts `Ident`, `Type`, and `StateVar` as statement identifiers.
@@ -90,6 +108,16 @@ export function split(tokens: Token[]): RawStmt[] {
     const id = tok.v as string;
     const idTokenType = tok.t;
     pos++;
+
+    // A template header: Name(param, param)
+    let params: string[] | undefined;
+    if (tok.t === T.Type && tokens[pos]?.t === T.LParen) {
+      const header = readParams(tokens, pos);
+      if (header) {
+        params = header.params;
+        pos = header.end;
+      }
+    }
 
     // Must be followed by `=`
     if (pos >= tokens.length || tokens[pos].t !== T.Equals) {
@@ -137,6 +165,7 @@ export function split(tokens: Token[]): RawStmt[] {
       stmts.push({
         id,
         idTokenType,
+        ...(params ? { params } : {}),
         tokens: expr,
         start: tok.start,
         end: tokens[pos]?.start,

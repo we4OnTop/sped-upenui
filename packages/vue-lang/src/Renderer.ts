@@ -28,6 +28,7 @@ import {
   NOTHING_PASSED_ON,
   PASSED_ON,
   renderDeep,
+  screenKey,
   SET_RENDER_ERROR,
   type OptionsComponent,
 } from "./RenderNode.js";
@@ -211,7 +212,7 @@ export const RendererContent: OptionsComponent<{ hidden: BooleanConstructor }> =
           hidden: props.hidden || errors.length > 0,
           dimmed: isLoading,
         },
-        () => h(ElementRenderer, { node: root.value! }),
+        () => h(ElementRenderer, { node: root.value!, key: screenKey(root.value) }),
       );
     };
   },
@@ -272,7 +273,9 @@ export const RendererDefaultContent: OptionsComponent = defineComponent({
       // Fixed child slots: toggling the loader never moves the content.
       return h(View, { "aria-busy": loading, style: { position: "relative" } }, () => [
         loading ? loader() : null,
-        h(View, { dimmed: loading }, () => h(ElementRenderer, { node: root.value! })),
+        h(View, { dimmed: loading }, () =>
+          h(ElementRenderer, { node: root.value!, key: screenKey(root.value) }),
+        ),
       ]);
     };
   },

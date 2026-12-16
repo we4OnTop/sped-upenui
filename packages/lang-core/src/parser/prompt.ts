@@ -44,6 +44,8 @@ export interface PromptSpec extends BaseSpec {
   tools?: (string | ToolSpec)[];
   editMode?: boolean;
   inlineMode?: boolean;
+  /** Screens, navigation and templates, written compactly. Turns on `bindings` by default. */
+  appMode?: boolean;
   /** Enable Query(), Mutation(), @Run, tool workflow. Default: true if tools provided. */
   toolCalls?: boolean;
   /** Enable $variables, @Set, @Reset, interactive filters. Default: true if toolCalls. */
@@ -122,7 +124,7 @@ const PREAMBLE = `You are an AI assistant that responds using openui-lang, a dec
 
 function syntaxRules(
   rootName: string,
-  flags: { supportsExpressions: boolean; bindings: boolean },
+  flags: { supportsExpressions: boolean; bindings: boolean; appMode: boolean },
 ): string {
   const lines = [
     "## Syntax Rules",
@@ -130,7 +132,9 @@ function syntaxRules(
     "1. Each statement is on its own line: `identifier = Expression`",
     `2. \`root\` is the entry point — every program must define \`root = ${rootName}(...)\``,
     '3. Expressions are: strings ("..."), numbers, booleans (true/false), null, arrays ([...]), objects ({...}), or component calls TypeName(arg1, arg2, ...)',
-    "4. Use references for readability: define `name = ...` on one line, then use `name` later",
+    flags.appMode
+      ? "4. Inline everything used once. Give a statement a name only when it is a screen, a Query or Mutation, data, or used twice"
+      : "4. Use references for readability: define `name = ...` on one line, then use `name` later",
     "5. EVERY variable (except root) MUST be referenced by at least one other variable. Unreferenced variables are silently dropped and will NOT render. Always include defined variables in their parent's children/items array.",
     '6. Arguments are POSITIONAL (order matters, not names). Write `SomeComp([children], "row", "l")` NOT `SomeComp([children], direction: "row", gap: "l")` — colon syntax is NOT supported and silently breaks',
     "7. Optional arguments can be omitted from the end",
@@ -166,9 +170,10 @@ function functionLine(f: { signature: string; description?: string }): string {
 
 function builtinFunctionsSection(custom: string[], toolCalls: boolean): string {
   const lines = [
-    ...Object.values(BUILTINS).map((b) =>
-      functionLine({ ...b, signature: schemaSignature(b.name, b.params, b.returns) }),
-    ),
+    // @Outlet is taught with the screens (see appSection)
+    ...Object.values(BUILTINS)
+      .filter((b) => b.name !== "Outlet")
+      .map((b) => functionLine({ ...b, signature: schemaSignature(b.name, b.params, b.returns) })),
     ...custom,
   ].join("\n");
 
@@ -188,7 +193,7 @@ CORRECT: \`list = @Each(rows, "t", Comp(t.name))\`
 WRONG: \`item = Comp(t.name)\` then \`list = @Each(rows, "t", item)\`, because t is undefined in item.`;
 }
 
-function querySection(): string {
+function querySection(ownExamples: boolean): string {
   return `## Query — Live Data Fetching
 
 Fetch data from available tools. Returns defaults instantly, swaps in real data when it arrives.
@@ -203,11 +208,11 @@ metrics = Query("tool_name", {arg1: value, arg2: $binding}, {defaultField: 0, de
 - Fourth arg (optional): refresh interval in seconds (e.g. 30 for auto-refresh every 30s)
 - Use dot access on results: metrics.totalEvents, metrics.data.day (array pluck)
 - Query results must use regular identifiers: \`metrics = Query(...)\`, NOT \`$metrics = Query(...)\`
-- Manual refresh: \`Button("Refresh", Action([@Run(query1), @Run(query2)]), "secondary")\` — re-fetches the listed queries
+- Manual refresh: \`Button("Refresh", Action([@Run(query1), @Run(query2)])${ownExamples ? "" : ', "secondary"'})\` — re-fetches the listed queries
 - Refresh all queries: create Action with @Run for each query`;
 }
 
-function mutationSection(): string {
+function mutationSection(ownExamples: boolean): string {
   return `## Mutation — Write Operations
 
 Execute state-changing tool calls (create, update, delete). Unlike Query (auto-fetches on render), Mutation fires only on button click via Action.
@@ -222,21 +227,35 @@ result = Mutation("tool_name", {arg1: $binding, arg2: "value"})
 - result.data: tool response on success
 - result.error: error message on failure
 - Mutation results use regular identifiers: \`result = Mutation(...)\`, NOT \`$result\`
-- Show loading state: \`result.status == "loading" ? TextContent("Saving...") : null\``;
+${
+  ownExamples
+    ? '- Tell the user when it failed: show result.error while result.status == "error"'
+    : '- Show loading state: \`result.status == "loading" ? TextContent("Saving...") : null\`'
+}`;
 }
 
 const ACTION_HEADER = "## Action — Button Behavior";
 
-/** The built-in steps the prompt lists: @Run needs toolCalls, @Set and @Reset need bindings. */
-function builtinSteps(flags: { toolCalls: boolean; bindings: boolean }): BuiltinStep[] {
+interface StepFlags {
+  toolCalls: boolean;
+  bindings: boolean;
+  appMode: boolean;
+}
+
+/**
+ * The built-in steps the prompt lists: @Run needs toolCalls, @Set and @Reset need bindings, @Go
+ * and @Back need appMode.
+ */
+function builtinSteps(flags: StepFlags): BuiltinStep[] {
   return Object.values(BUILTIN_STEPS).filter((s) => {
+    if (s.name === "Go" || s.name === "Back") return flags.appMode;
     if (s.name === "Run") return flags.toolCalls;
     if (s.name === "Set" || s.name === "Reset") return flags.bindings;
     return true;
   });
 }
 
-function actionSection(flags: { toolCalls: boolean; bindings: boolean }, custom: string[]): string {
+function actionSection(flags: StepFlags, custom: string[]): string {
   const steps = [
     ...builtinSteps(flags).map(
       (s) => `- ${functionLine({ ...s, signature: schemaSignature(s.name, s.params) })}`,
@@ -281,6 +300,72 @@ ${steps.join("\n")}
 ${examples.join("\n\n")}
 
 ${rules.join("\n")}`;
+}
+
+/** Screens, templates and how to keep a whole application short. */
+function appSection(rootName: string, toolCalls: boolean, ownExamples: boolean): string {
+  const data = toolCalls
+    ? `orders = Query("list_orders", {}, {rows: []})
+order = Query("get_order", {id: $id}, {})`
+    : `orders = {rows: [{id: "A1", customer: "Ada", total: 120}, {id: "A2", customer: "Lin", total: 80}]}
+order = @First(@Filter(orders.rows, "id", "==", $id))`;
+  const queryRule = toolCalls
+    ? "\n- A Query runs when a screen that reads it opens, and again when a $variable it reads changes. Do not guard it yourself\n- After a Mutation, the screen that opens next loads its data anew. @Run a Query only to refresh the screen that stays open"
+    : "";
+
+  const example = ownExamples
+    ? ""
+    : `
+
+Example — an application with two screens:
+\`\`\`
+root = ${rootName}([Nav("Home", home), Nav("Orders", list), @Outlet(home)])
+Nav(label, screen) = Button(label, @Go(screen), $screen == screen ? "primary" : "secondary")
+home = ${rootName}([Stat("Orders", @Count(orders.rows)), Stat("Revenue", @Sum(orders.rows.total))])
+Stat(label, value) = TextContent(label + ": " + value)
+list = ${rootName}([@Each(orders.rows, "o", Button(o.customer, @Go(detail, {id: o.id})))])
+detail = ${rootName}([TextContent(order.customer), Stat("Total", order.total), Button("Back", @Back())])
+${data}
+\`\`\``;
+
+  return `## Screens — Whole Applications
+
+Build an application as several screens in one program. A screen is an ordinary component statement.
+
+- \`@Outlet(home)\` marks where the current screen renders, starting with the statement \`home\`. Put it in root once. What is around it (title, navigation) stays on every screen
+- \`@Go(screen)\` opens a screen. \`@Go(order, {id: o.id})\` also sets \`$id\`, which the screen and its data read
+- \`@Back()\` returns to the previous screen, with the $variables it had
+- \`$screen == home\` is true while that screen is open${ownExamples ? "" : ', e.g. to highlight its button: \`$screen == home ? "primary" : "secondary"\`'}
+- Pass screens by name: \`@Go(order)\`, never \`@Go("order")\` and never a component call
+- Every name belongs to one statement. A screen and the Query it shows need different names: the screen \`orders\` with \`orderList = Query(...)\`${queryRule}
+
+## Templates — Write Repeated Structure Once
+
+\`Name(param, param) = expression\` defines a template. Call it like a component: \`Name("a", 1)\`.
+
+- The name starts with an uppercase letter and is not the name of a component
+- Arguments are positional and may be anything: text, data, components, a $variable, an action, a screen. A missing one is null
+- Use one for any structure that appears twice, also as the template of @Each
+- A template cannot call itself${example}
+
+## Compactness
+
+Every token costs the user time. Write the shortest program that renders the same application:
+- Inline a component where it is used instead of naming it, also where a component's notes ask for separate references
+- Keep the names you do need to one short word
+- Leave out trailing arguments that equal the default, and explanations the user did not ask for`;
+}
+
+/** The same for a library with other inputs than the ones the examples below use. */
+function stateSection(): string {
+  return `## Filters and Forms
+
+- Declare state with a default: \`$days = "14"\`. Without a declaration it starts as null
+- An input writes the $variable passed as its \`$binding\` argument
+- A Query reads it in its args: \`Query("tool", {days: $days}, {defaults})\`, and fetches again when it changes
+- If a filter is visible, every Query it concerns must read its $variable
+- A Mutation reads $variables when it runs, so the action needs no arguments
+- Require every field the tool needs. The renderer shows the errors and stops an invalid form`;
 }
 
 function interactiveFiltersSection(): string {
@@ -353,7 +438,7 @@ To remove a component, re-declare its parent without that component in the paren
 
 function streamingRules(
   rootName: string,
-  flags: { supportsExpressions: boolean; toolCalls: boolean },
+  flags: { supportsExpressions: boolean; toolCalls: boolean; appMode: boolean },
 ): string {
   const steps = [`1. \`root = ${rootName}(...)\` — UI shell appears immediately`];
   if (flags.supportsExpressions) {
@@ -364,8 +449,13 @@ function streamingRules(
       );
     }
     const n = steps.length;
-    steps.push(`${n + 1}. Component definitions — fill in with data already available`);
-    steps.push(`${n + 2}. Data values — leaf content last`);
+    if (flags.appMode) {
+      steps.push(`${n + 1}. The first screen, each template right before its first use`);
+      steps.push(`${n + 2}. The other screens, in the order the user reaches them`);
+    } else {
+      steps.push(`${n + 1}. Component definitions — fill in with data already available`);
+      steps.push(`${n + 2}. Data values — leaf content last`);
+    }
   } else {
     steps.push("2. Component definitions — fill in as they stream");
     steps.push("3. Data values — leaf content last");
@@ -555,12 +645,12 @@ const RESTRICTED_SLOT = /[:|] @[A-Z]/;
 
 function generateComponentSignatures(
   spec: PromptSpec,
-  flags: { toolCalls: boolean; bindings: boolean; usesActionExpression: boolean },
+  flags: StepFlags & { usesActionExpression: boolean },
 ): string {
   const lines = [
     "## Component Signatures",
     "",
-    "Arguments marked with ? are optional. Sub-components can be inline or referenced; prefer references for better streaming.",
+    `Arguments marked with ? are optional. Sub-components can be inline or referenced; ${flags.appMode ? "prefer inline" : "prefer references for better streaming"}.`,
   ];
   if (flags.usesActionExpression) {
     const allSteps = [
@@ -624,8 +714,15 @@ export function generatePrompt(spec: PromptSpec): string {
 
   // Resolve prompt flags — defaults preserve backward compat
   const toolCalls = spec.toolCalls ?? hasTools;
-  const bindings = spec.bindings ?? toolCalls;
+  const appMode = spec.appMode === true;
+  const bindings = spec.bindings ?? (toolCalls || appMode);
   const supportsExpressions = toolCalls || bindings;
+  // The built-in examples call the default library's components. An application library with
+  // others shows its own instead: a signature the model must not use is worse than none.
+  const ownExamples =
+    appMode &&
+    !("TextContent" in spec.components && "FormControl" in spec.components) &&
+    !!(spec.examples?.length || spec.toolExamples?.length);
 
   // Detect component-level feature usage
   const usesActionExpression = Object.values(spec.components).some(
@@ -636,9 +733,11 @@ export function generatePrompt(spec: PromptSpec): string {
 
   parts.push(spec.preamble ?? PREAMBLE);
   parts.push("");
-  parts.push(syntaxRules(rootName, { supportsExpressions, bindings }));
+  parts.push(syntaxRules(rootName, { supportsExpressions, bindings, appMode }));
   parts.push("");
-  parts.push(generateComponentSignatures(spec, { toolCalls, bindings, usesActionExpression }));
+  parts.push(
+    generateComponentSignatures(spec, { toolCalls, bindings, appMode, usesActionExpression }),
+  );
 
   // Library functions get the section alone when built-ins are not listed
   const customFunctions = Object.values(spec.functions ?? {}).map(functionLine);
@@ -653,16 +752,16 @@ export function generatePrompt(spec: PromptSpec): string {
   // Query + Mutation sections
   if (toolCalls) {
     parts.push("");
-    parts.push(querySection());
+    parts.push(querySection(ownExamples));
     parts.push("");
-    parts.push(mutationSection());
+    parts.push(mutationSection(ownExamples));
   }
 
   // Library actions get the Action section alone when no component uses ActionExpression
   const customActions = Object.values(spec.actions ?? {}).map((a) => `- ${functionLine(a)}`);
   if (usesActionExpression) {
     parts.push("");
-    parts.push(actionSection({ toolCalls, bindings }, customActions));
+    parts.push(actionSection({ toolCalls, bindings, appMode }, customActions));
   } else if (customActions.length) {
     parts.push("");
     parts.push(
@@ -670,10 +769,15 @@ export function generatePrompt(spec: PromptSpec): string {
     );
   }
 
+  if (appMode) {
+    parts.push("");
+    parts.push(appSection(rootName, toolCalls, ownExamples));
+  }
+
   // Interactive filters (needs both toolCalls and bindings)
   if (toolCalls && bindings) {
     parts.push("");
-    parts.push(interactiveFiltersSection());
+    parts.push(ownExamples ? stateSection() : interactiveFiltersSection());
   }
 
   // Tool workflow
@@ -689,7 +793,7 @@ export function generatePrompt(spec: PromptSpec): string {
   }
 
   parts.push("");
-  parts.push(streamingRules(rootName, { supportsExpressions, toolCalls }));
+  parts.push(streamingRules(rootName, { supportsExpressions, toolCalls, appMode }));
 
   // Append both examples and toolExamples when both are present
   const allExamples = [...(spec.examples ?? []), ...(spec.toolExamples ?? [])];

@@ -4,8 +4,13 @@ import {
   createQueryManager,
   createStore,
   createStreamingParser,
+  currentScreen,
   evaluate,
   evaluateRoot,
+  goBack,
+  goToScreen,
+  isQueryActive,
+  unwrapFieldValue,
   type ActionEvent,
   type ActionPlan,
   type EvalContext,
@@ -24,19 +29,6 @@ import type { Library } from "../library";
 import { parseResponseBundle } from "../responseBundle";
 import { useOpenUIErrors } from "./useOpenUIErrors";
 import { useStreamingObservability } from "./useStreamingObservability";
-
-/** Unwrap { value, componentType } wrapper from form field entries. Returns raw value. */
-function unwrapFieldValue(v: unknown): unknown {
-  if (
-    v &&
-    typeof v === "object" &&
-    !Array.isArray(v) &&
-    "value" in (v as Record<string, unknown>)
-  ) {
-    return (v as Record<string, unknown>).value;
-  }
-  return v;
-}
 
 export interface UseOpenUIStateOptions {
   /** Raw response: openui-lang code, or a stored message with protocol markers. */
@@ -220,16 +212,11 @@ export function useOpenUIState(
     // store and query results live: the manager evaluates a query again after a fetch it waits on.
     queryManager.evaluateStatements(result?.queryStatements ?? [], evaluationContext, {
       extraDeps: scriptDeps,
+      isActive: isQueryActive(result, store),
+      screen: result ? currentScreen(result, store) : undefined,
     });
     // storeSnapshot: a state value the queries read changed.
-  }, [
-    blocked,
-    result?.queryStatements,
-    queryManager,
-    evaluationContext,
-    scriptDeps,
-    storeSnapshot,
-  ]);
+  }, [blocked, result, store, queryManager, evaluationContext, scriptDeps, storeSnapshot]);
 
   // ─── Register mutations ───
   useEffect(() => {
@@ -352,6 +339,8 @@ export function useOpenUIState(
       // Form state is read per step so an earlier @Set in the same plan is visible.
       const actionPlan = action as ActionPlan | undefined;
       if (actionPlan?.steps) {
+        // What failed before this click is no longer news
+        queryManager.clearFailedMutations?.();
         for (const step of actionPlan.steps) {
           switch (step.type) {
             case ACTION_STEPS.Run: {
@@ -405,6 +394,16 @@ export function useOpenUIState(
               store.set(step.target, value);
               break;
             }
+            case ACTION_STEPS.Go:
+              goToScreen(
+                store,
+                step.screen,
+                step.paramsAST ? evaluate(step.paramsAST, evaluationContext) : undefined,
+              );
+              break;
+            case ACTION_STEPS.Back:
+              goBack(store, resultRef.current);
+              break;
             case ACTION_STEPS.Reset: {
               const decls = resultRef.current?.stateDeclarations ?? {};
               for (const target of step.targets) {

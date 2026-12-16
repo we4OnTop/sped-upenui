@@ -24,6 +24,7 @@
     "server-python",
     "---Component libraries---",
     "react-email",
+    "mui-library",
     "---Tooling---",
     "cli",
     "devtools"

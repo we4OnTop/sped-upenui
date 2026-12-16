@@ -81,6 +81,7 @@ interface PromptOptions {
   toolExamples?: string[];
   editMode?: boolean;
   inlineMode?: boolean;
+  appMode?: boolean;
   toolCalls?: boolean;
   bindings?: boolean;
 }
@@ -95,6 +96,7 @@ function isPromptOptions(value: unknown): value is PromptOptions {
     typeof obj["preamble"] === "string" ||
     typeof obj["editMode"] === "boolean" ||
     typeof obj["inlineMode"] === "boolean" ||
+    typeof obj["appMode"] === "boolean" ||
     typeof obj["toolCalls"] === "boolean" ||
     typeof obj["bindings"] === "boolean"
   );

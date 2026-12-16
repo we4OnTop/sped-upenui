@@ -16,6 +16,7 @@
  * - `Obj`        — an object: `{ key: value }`
  * - `Ref`        — a reference to another statement: `myTable`
  * - `Ph`         — a placeholder for an unresolvable reference
+ * - `Val`        — an already materialized value (a screen inside the `@Outlet` expression)
  *
  * Reactive & expression nodes:
  * - `StateRef`   — a reactive state variable reference: `$count`
@@ -44,8 +45,10 @@ export type ASTNode =
   | { k: "Null" }
   | { k: "Arr"; els: ASTNode[] }
   | { k: "Obj"; entries: [string, ASTNode][] }
-  | { k: "Ref"; n: string }
+  /** `top`: written in a template body, so an `@Each` around the template call cannot capture it. */
+  | { k: "Ref"; n: string; top?: true }
   | { k: "Ph"; n: string }
+  | { k: "Val"; v: unknown }
   | { k: "StateRef"; n: string }
   | { k: "RuntimeRef"; n: string; refType: "query" | "mutation" }
   | { k: "BinOp"; op: string; left: ASTNode; right: ASTNode }
@@ -107,6 +110,7 @@ const AST_KINDS = new Set([
   "Arr",
   "Obj",
   "Ph",
+  "Val",
 ]);
 
 /** Check if a value is an AST node (has a valid `k` discriminant field). */
@@ -173,7 +177,9 @@ export type Statement =
   | { kind: "value"; id: string; expr: ASTNode }
   | { kind: "state"; id: string; init: ASTNode }
   | { kind: "query"; id: string; call: CallNode; expr: ASTNode }
-  | { kind: "mutation"; id: string; call: CallNode; expr: ASTNode };
+  | { kind: "mutation"; id: string; call: CallNode; expr: ASTNode }
+  /** `Kpi(label, value) = Card([...])`: expanded at each `Kpi(...)` call, never rendered itself. */
+  | { kind: "template"; id: string; params: string[]; expr: ASTNode };
 
 // {n: [1]} -> {k:"Obj", entries: [["n", {k:"Arr", els:[Num 1]}]]}
 export function toLiteralAST(value: unknown): ASTNode {

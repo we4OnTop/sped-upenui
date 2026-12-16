@@ -9,6 +9,7 @@ import {
   type ParseResult,
 } from "../../parser/types";
 import { evaluate, type EvaluationContext } from "../evaluator";
+import { goBack, goToScreen } from "../navigation";
 import type { QueryManager } from "../queryManager";
 import type { Store } from "../store";
 
@@ -82,6 +83,8 @@ export function createTriggerAction({
     // Form state is read per step so an earlier @Set in the same plan is visible.
     const actionPlan = action as ActionPlan | undefined;
     if (actionPlan?.steps) {
+      // What failed before this click is no longer news
+      queryManager.clearFailedMutations?.();
       for (const step of actionPlan.steps) {
         switch (step.type) {
           case ACTION_STEPS.Run: {
@@ -135,6 +138,16 @@ export function createTriggerAction({
             store.set(step.target, value);
             break;
           }
+          case ACTION_STEPS.Go:
+            goToScreen(
+              store,
+              step.screen,
+              step.paramsAST ? evaluate(step.paramsAST, evaluationContext) : undefined,
+            );
+            break;
+          case ACTION_STEPS.Back:
+            goBack(store, getParseResult());
+            break;
           case ACTION_STEPS.Reset: {
             const decls = getParseResult()?.stateDeclarations ?? {};
             for (const target of step.targets) {

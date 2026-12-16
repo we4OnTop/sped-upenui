@@ -6,6 +6,7 @@
   "scripts": {
     "generate": "tsx generate-samples.ts",
     "bench": "tsx run-benchmark.ts",
+    "bench:app": "tsx run-app-benchmark.ts",
     "format:fix": "prettier --write ."
   },
   "dependencies": {

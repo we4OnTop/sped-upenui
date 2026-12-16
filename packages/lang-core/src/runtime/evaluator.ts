@@ -64,6 +64,12 @@ export function isReactiveAssign(value: unknown): value is ReactiveAssign {
   return typeof value === "object" && value !== null && (value as any).__reactive === "assign";
 }
 
+/** A value joined into text. Null is nothing, and 0.1 + 0.2 reads 0.3, not 0.30000000000000004. */
+const toText = (v: unknown): string =>
+  typeof v === "number" && !Number.isInteger(v)
+    ? String(Number(v.toPrecision(15)))
+    : String(v ?? "");
+
 /**
  * Evaluate an AST node to a runtime value.
  */
@@ -84,6 +90,8 @@ export function evaluate(
       return null;
     case "Ph":
       return null;
+    case "Val":
+      return node.v;
 
     // ── State references ──────────────────────────────────────────────────
     case "StateRef":
@@ -200,8 +208,7 @@ export function evaluate(
       switch (node.op) {
         case "+":
           if (typeof left === "string" || typeof right === "string") {
-            // Treat null/undefined as "" for string concat to avoid "textnull"
-            return String(left ?? "") + String(right ?? "");
+            return toText(left) + toText(right);
           }
           return toNumber(left) + toNumber(right);
         case "-":
@@ -468,6 +475,14 @@ function evaluateLazyStep(name: string, args: ASTNode[]): ActionStep | null {
       if (targets.length === 0) return null;
       return { type: ACTION_STEPS.Reset, targets };
     }
+    case "Go": {
+      // Go("screen", params). Params are evaluated at click time, as Set's value is.
+      const [screen, paramsAST] = args;
+      if (screen?.k !== "Str") return null;
+      return { type: ACTION_STEPS.Go, screen: screen.v, ...(paramsAST ? { paramsAST } : {}) };
+    }
+    case "Back":
+      return { type: ACTION_STEPS.Back };
     default:
       return null;
   }

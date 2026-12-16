@@ -6,6 +6,7 @@ import type {
   QueryManager,
   Store,
 } from "@openuidev/lang-core";
+import { currentScreen } from "@openuidev/lang-core";
 import type { ReactNode } from "react";
 import { createContext, useContext, useEffect } from "react";
 import type { Library } from "./library";
@@ -147,6 +148,16 @@ export function useGetFieldValue() {
  */
 export function useSetFieldValue() {
   return useOpenUI().setFieldValue;
+}
+
+/**
+ * The name of the screen on show, e.g. to mark its entry in a menu. Undefined when the program
+ * has no `@Outlet`.
+ */
+export function useCurrentScreen(): string | undefined {
+  const { getParseResult, store } = useOpenUI();
+  const result = getParseResult();
+  return result ? currentScreen(result, store) : undefined;
 }
 
 // ─── FormName context ───

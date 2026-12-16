@@ -9,8 +9,16 @@ import { isASTNode, walkAST } from "./ast";
 import { ACTION_DEFS, BUILTIN_CALLS, isBuiltin, isReservedCall, RESERVED_CALLS } from "./builtins";
 import { parseExpression } from "./expressions";
 import { tokenize } from "./lexer";
-import { materializeExpr, materializeValue, withStatement, withStatementId } from "./materialize";
+import {
+  materializeExpr,
+  materializeScreens,
+  materializeValue,
+  withStatement,
+  withStatementId,
+} from "./materialize";
+import { findScreens, SCREEN_STATE, screensByQuery } from "./screens";
 import { autoClose, split, type RawStmt } from "./statements";
+import { createTemplateExpander, type Expansion } from "./templates";
 import { T } from "./tokens";
 import {
   isElementNode,
@@ -128,7 +136,12 @@ function onlyBuiltinFunctions(node: ASTNode): boolean {
  * Classify a raw statement + parsed expression into a typed Statement.
  * Determined at parse time from token type + expression shape.
  */
-function classifyStatement(raw: RawStmt, expr: ASTNode): Statement {
+function classifyStatement(
+  raw: Pick<RawStmt, "id" | "idTokenType" | "params">,
+  expr: ASTNode,
+): Statement {
+  // Name(params) = ... → template, classified again wherever it is called
+  if (raw.params) return { kind: "template", id: raw.id, params: raw.params, expr };
   // Query(...) → query declaration — check BEFORE $var to handle `$foo = Query(...)` correctly
   if (expr.k === "Comp" && expr.name === RESERVED_CALLS.Query) {
     return {
@@ -165,9 +178,59 @@ interface PartialRef {
   stmts: ReadonlySet<Statement>;
 }
 
+interface ExpandedProgram {
+  /** The statements without the templates, each template call replaced by its expansion. */
+  stmtMap: Map<string, Statement>;
+  templates: ReadonlySet<string>;
+  /** By statement, what its expansion used and reported. */
+  expansions: ReadonlyMap<string, Expansion>;
+  partialRef?: PartialRef;
+}
+
+/** Expand every template call, so the rest of the parse only sees library components. */
+function expandProgram(
+  stmtMap: Map<string, Statement>,
+  cat: ParamMap | undefined,
+  partialRef?: PartialRef,
+): ExpandedProgram {
+  const templates = new Map<string, Extract<Statement, { kind: "template" }>>();
+  for (const [id, stmt] of stmtMap) if (stmt.kind === "template") templates.set(id, stmt);
+  if (templates.size === 0) {
+    return { stmtMap, templates: new Set(), expansions: new Map(), partialRef };
+  }
+
+  const expand = createTemplateExpander(templates, (name) => !!cat?.has(name));
+  const expanded = new Map<string, Statement>();
+  const expansions = new Map<string, Expansion>();
+  // A growing `$name` in a pending template shows up in the statements that call it.
+  const partialStmts = new Set(partialRef?.stmts);
+  const pendingTemplate = [...partialStmts].some((stmt) => stmt.kind === "template");
+  for (const [id, stmt] of stmtMap) {
+    if (stmt.kind === "template") continue;
+    const before = stmt.kind === "state" ? stmt.init : stmt.expr;
+    const expansion = expand(before);
+    expansions.set(id, expansion);
+    if (expansion.expr === before) {
+      expanded.set(id, stmt);
+      continue;
+    }
+    const idTokenType = stmt.kind === "state" ? T.StateVar : T.Ident;
+    const next = classifyStatement({ id, idTokenType }, expansion.expr);
+    expanded.set(id, next);
+    if (pendingTemplate || partialStmts.has(stmt)) partialStmts.add(next);
+  }
+  return {
+    stmtMap: expanded,
+    templates: new Set(templates.keys()),
+    expansions,
+    partialRef: partialRef && { name: partialRef.name, stmts: partialStmts },
+  };
+}
+
 function extractStatements(
   stmts: Statement[],
   ctx: MaterializeCtx,
+  screenReaders: ReadonlyMap<string, string[]>,
   partialRef?: PartialRef,
 ): {
   stateDeclarations: Record<string, unknown>;
@@ -193,6 +256,7 @@ function extractStatements(
         // Aliases can hide state reads that the raw statement did not expose.
         const deps = collectQueryDeps(args[1]);
         const waitFor = collectQueryReads([args[0], args[1]]);
+        const screens = screenReaders.get(stmt.id);
         queryStatements.push({
           statementId: stmt.id,
           toolAST: args[0] ?? null,
@@ -201,6 +265,7 @@ function extractStatements(
           refreshAST: args[3] ?? null,
           deps: deps.length > 0 ? deps : undefined,
           waitFor: waitFor.length > 0 ? waitFor : undefined,
+          ...(screens ? { screens } : {}),
           complete: true,
         });
         break;
@@ -224,6 +289,11 @@ function extractStatements(
     withStatement(ctx, cycle[0]!, () =>
       pushValidationIssue(ctx, "Query", "", { code: "query-cycle", cycle }),
     );
+  }
+
+  // `$screen` starts as the home screen, so `$screen == "orders"` works before any @Go.
+  if (ctx.screens && !(SCREEN_STATE in stateDeclarations)) {
+    stateDeclarations[SCREEN_STATE] = ctx.screens.home;
   }
 
   // Auto-declare: any $var referenced in code but not explicitly declared → null default.
@@ -286,6 +356,7 @@ function containsComponent(node: ASTNode): boolean {
   let found = false;
   walkAST(node, (current) => {
     if (isComponentCall(current)) found = true;
+    if (current.k === "Val" && isElementNode(current.v)) found = true;
   });
   return found;
 }
@@ -300,18 +371,24 @@ export const parsedStatements = new WeakMap<
 >();
 
 function buildResult(
-  stmtMap: Map<string, Statement>,
-  typedStmts: Statement[],
+  parsedMap: Map<string, Statement>,
   wasIncomplete: boolean,
   stmtCount: number,
   cat: ParamMap | undefined,
   rootName?: string,
-  partialRef?: PartialRef,
+  parsedPartialRef?: PartialRef,
 ): ParseResult {
+  const { stmtMap, templates, expansions, partialRef } = expandProgram(
+    parsedMap,
+    cat,
+    parsedPartialRef,
+  );
+  const typedStmts = [...stmtMap.values()];
   const entry = pickEntry(stmtMap, rootName);
 
   const syms = new Map<string, ASTNode>();
   for (const [id, stmt] of stmtMap) {
+    if (stmt.kind === "template") continue; // expanded above
     const expr = stmt.kind === "state" ? stmt.init : stmt.expr;
     syms.set(id, expr);
     // Component calls get ids, so a "where did this come from" view can name them: the
@@ -345,12 +422,17 @@ function buildResult(
     partial: wasIncomplete,
     currentStatementId: entry?.id,
     unreached,
+    screens: entry ? findScreens(entry.id, syms) : undefined,
   };
 
   let root: ElementNode | null = null;
   let rootExpression: ASTNode | undefined;
   if (entry) {
-    const materialized = materializeValue(syms.get(entry.id)!, ctx);
+    // With screens but no @Outlet, a screen replaces the whole page.
+    const materialized =
+      ctx.screens && !ctx.screens.outlet && ctx.screens.names.length > 1
+        ? materializeScreens(ctx)
+        : materializeValue(syms.get(entry.id)!, ctx);
     if (isElementNode(materialized)) {
       root = withStatementId(materialized, entry.id);
     } else if (isASTNode(materialized) && containsComponent(materialized)) {
@@ -361,8 +443,19 @@ function buildResult(
   const { stateDeclarations, queryStatements, mutationStatements } = extractStatements(
     typedStmts,
     ctx,
+    entry && ctx.screens ? screensByQuery(entry.id, ctx.screens, syms) : new Map(),
     partialRef,
   );
+
+  // A template is an orphan unless a rendered statement calls it, and only rendered calls report.
+  const unused = new Set(templates);
+  for (const [id, { used, issues }] of expansions) {
+    if (unreached.has(id)) continue;
+    used.forEach((name) => unused.delete(name));
+    withStatement(ctx, id, () =>
+      issues.forEach(({ template, issue }) => pushValidationIssue(ctx, template, "", issue)),
+    );
+  }
 
   // Streaming consumers drop parser errors until the stream ends, so this reads as a stream-end check.
   ctx.currentStatementId = entry?.id;
@@ -379,7 +472,7 @@ function buildResult(
   }
 
   // With no entry nothing is reachable; `no-root` alone describes the problem.
-  const orphaned = entry ? [...unreached] : [];
+  const orphaned = entry ? [...unreached, ...unused] : [];
 
   const result: ParseResult = {
     root,
@@ -392,6 +485,7 @@ function buildResult(
       errors: errors,
     },
     stateDeclarations,
+    ...(ctx.screens ? { screens: ctx.screens } : {}),
     queryStatements,
     mutationStatements,
   };
@@ -403,8 +497,8 @@ function buildResult(
 // Public API
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Text that starts an OpenUI Lang statement (`name =` or `$name =`). */
-const STATEMENT_START = /^\s*\$?[A-Za-z_]\w*\s*=(?!=)/;
+/** Text that starts an OpenUI Lang statement (`name =`, `$name =`, or `Name(params) =`). */
+const STATEMENT_START = /^\s*\$?[\p{L}_][\p{L}\p{M}\w]*\s*(\([\p{L}\p{M}\w$,\s]*\)\s*)?=(?!=)/u;
 /** A line that starts with ```, then an optional tag and the rest of the line. */
 const FENCE_LINE = /^[ \t]*```[ \t]*([\w.+-]*)[ \t]*(.*?)[ \t]*\r?$/;
 
@@ -534,10 +628,7 @@ export function parse(input: string, cat: ParamMap, rootName?: string): ParseRes
     const stmt = classifyStatement(s, expr);
     stmtMap.set(s.id, stmt);
   }
-  // Derive from map to deduplicate — Map.set overwrites duplicates
-  const typedStmts = [...stmtMap.values()];
-
-  return buildResult(stmtMap, typedStmts, wasIncomplete, stmtMap.size, cat, rootName);
+  return buildResult(stmtMap, wasIncomplete, stmtMap.size, cat, rootName);
 }
 
 export interface StreamParser {
@@ -659,14 +750,7 @@ export function createStreamParser(cat: ParamMap, rootName?: string): StreamPars
     // No pending text — all statements are complete
     if (!pendingText) {
       if (completedCount === 0) return emptyResult();
-      return buildResult(
-        completedStmtMap,
-        [...completedStmtMap.values()],
-        false,
-        completedCount,
-        cat,
-        rootName,
-      );
+      return buildResult(completedStmtMap, false, completedCount, cat, rootName);
     }
 
     // `cleaned` is already preprocessed (fences + comments stripped); just
@@ -676,14 +760,7 @@ export function createStreamParser(cat: ParamMap, rootName?: string): StreamPars
 
     if (!stmts.length) {
       if (completedCount === 0) return emptyResult(wasIncomplete);
-      return buildResult(
-        completedStmtMap,
-        [...completedStmtMap.values()],
-        wasIncomplete,
-        completedCount,
-        cat,
-        rootName,
-      );
+      return buildResult(completedStmtMap, wasIncomplete, completedCount, cat, rootName);
     }
 
     // New IDs can render progressively; existing IDs are replaced only when
@@ -706,12 +783,8 @@ export function createStreamParser(cat: ParamMap, rootName?: string): StreamPars
       !new RegExp(`\\${tail}(?!\\w)`).test(pendingText.slice(0, -tail.length))
         ? tail
         : undefined;
-    // Derive from map to deduplicate
-    const allTypedStmts = [...allStmtMap.values()];
-
     return buildResult(
       allStmtMap,
-      allTypedStmts,
       wasIncomplete,
       completedCount + stmts.length,
       cat,

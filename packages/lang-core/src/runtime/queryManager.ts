@@ -45,16 +45,30 @@ export interface QuerySnapshot extends Record<string, unknown> {
   __openui_errors: OpenUIError[];
 }
 
+export interface EvaluateStatementsOptions {
+  /** Adds values to a query's cache key. */
+  extraDeps?: (toolName: string) => Record<string, unknown> | undefined;
+  /**
+   * Whether a query runs now, true for all by default. An inactive query does not start. One that
+   * has run keeps its result, without refreshing or following state, until it is active again.
+   */
+  isActive?: (statement: QueryStatementInfo) => boolean;
+  /**
+   * The screen on show. When it changes, its queries that a mutation may have changed the data of
+   * run again.
+   */
+  screen?: string;
+}
+
 export interface QueryManager {
   /**
    * Run `ParseResult.queryStatements`. A query that reads another's result waits for it and runs
    * again when it changes. `context` is read on every evaluation, so it must return live values.
-   * `extraDeps` adds values to a query's cache key.
    */
   evaluateStatements(
     statements: QueryStatementInfo[],
     context: EvaluationContext,
-    options?: { extraDeps?: (toolName: string) => Record<string, unknown> | undefined },
+    options?: EvaluateStatementsOptions,
   ): void;
   /** Run already evaluated queries. They do not wait for each other; see `evaluateStatements`. */
   evaluateQueries(queryNodes: QueryNode[]): void;
@@ -74,6 +88,11 @@ export interface QueryManager {
     refreshQueryIds?: string[],
   ): Promise<boolean>;
   getMutationResult(statementId: string): MutationResult | null;
+  /**
+   * Forget that mutations failed: the user has gone on to another action.
+   * Optional, so a custom query manager without it still type-checks.
+   */
+  clearFailedMutations?(): void;
   subscribe(listener: () => void): () => void;
   getSnapshot(): QuerySnapshot;
   activate(): void;
@@ -187,6 +206,11 @@ export function createQueryManager(toolProvider: ToolProvider | null): QueryMana
   const nodes = new Map<string, QueryNode>();
   /** Per reader: the results it read when its node was built. */
   const seen = new Map<string, Map<string, unknown>>();
+  /** Queries of a screen not on show: they keep their result and do not run by themselves. */
+  const paused = new Set<string>();
+  /** Queries that have not run since the last mutation. */
+  const stale = new Set<string>();
+  let screen: string | undefined;
 
   // ── Snapshot & notification ──────────────────────────────────────────────
 
@@ -251,6 +275,7 @@ export function createQueryManager(toolProvider: ToolProvider | null): QueryMana
       entry.inFlight = true;
     }
     q.loading = true;
+    stale.delete(statementId);
     rebuildSnapshot();
     notify();
 
@@ -340,15 +365,35 @@ export function createQueryManager(toolProvider: ToolProvider | null): QueryMana
   function evaluateStatements(
     next: QueryStatementInfo[],
     context: EvaluationContext,
-    options?: { extraDeps?: (toolName: string) => Record<string, unknown> | undefined },
+    options?: EvaluateStatementsOptions,
   ) {
     if (disposed) return;
-    statements = next;
-    toNode = (statement) => toQueryNode(statement, context, options?.extraDeps);
+    const isActive = options?.isActive ?? (() => true);
+    const before = new Map(nodes);
+    const seenBefore = new Map(seen);
     nodes.clear();
     seen.clear();
-    applyNodes(next.map(buildNode));
+    paused.clear();
+    toNode = (statement) => toQueryNode(statement, context, options?.extraDeps);
+    // An inactive query that has run keeps its node, so its result stays and changed state does
+    // not refetch it. One that has not run yet waits to become active.
+    statements = next.filter((s) => isActive(s) || before.has(s.statementId));
+    applyNodes(
+      statements.map((s) => {
+        const id = s.statementId;
+        if (isActive(s)) return buildNode(s);
+        paused.add(id);
+        const node = { ...before.get(id)!, refreshInterval: undefined };
+        nodes.set(id, node);
+        seen.set(id, seenBefore.get(id) ?? new Map());
+        return node;
+      }),
+    );
     reevaluateReaders();
+    if (options?.screen === screen) return;
+    screen = options?.screen;
+    const outdated = [...stale].filter((id) => queries.has(id) && !paused.has(id));
+    if (outdated.length > 0) invalidate(outdated);
   }
 
   /**
@@ -359,8 +404,10 @@ export function createQueryManager(toolProvider: ToolProvider | null): QueryMana
     for (let round = 0; round <= statements.length; round++) {
       if (disposed || !toNode) return;
       const stale = new Set(
-        statements.filter((s) =>
-          s.waitFor?.some((id) => getData(id) !== seen.get(s.statementId)?.get(id)),
+        statements.filter(
+          (s) =>
+            !paused.has(s.statementId) &&
+            s.waitFor?.some((id) => getData(id) !== seen.get(s.statementId)?.get(id)),
         ),
       );
       if (stale.size === 0) return;
@@ -566,6 +613,7 @@ export function createQueryManager(toolProvider: ToolProvider | null): QueryMana
       m.result = { status: "success", data };
       m.error = undefined;
       success = true;
+      for (const id of queries.keys()) stale.add(id);
     } catch (err) {
       if (disposed || gen !== generation) return false;
       const msg = err instanceof Error ? err.message : String(err);
@@ -611,6 +659,15 @@ export function createQueryManager(toolProvider: ToolProvider | null): QueryMana
     }
 
     return success;
+  }
+
+  function clearFailedMutations() {
+    for (const m of mutations.values()) {
+      if (m.result.status !== "error") continue;
+      m.result = { status: "idle" };
+      m.error = undefined;
+    }
+    if (rebuildSnapshot()) notify();
   }
 
   function getMutationResult(statementId: string): MutationResult | null {
@@ -662,6 +719,7 @@ export function createQueryManager(toolProvider: ToolProvider | null): QueryMana
     registerMutations,
     fireMutation,
     getMutationResult,
+    clearFailedMutations,
     subscribe,
     getSnapshot,
     activate,

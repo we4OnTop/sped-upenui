@@ -309,12 +309,20 @@ export function renderDeep(value: unknown): RenderNodeResult {
     // Fragment. A Fragment per element would add two empty text nodes for each one.
     return value.map((v, i) =>
       isElement(v)
-        ? h(ElementRenderer, { node: toRaw(v) as ElementNode, key: i })
+        ? h(ElementRenderer, { node: toRaw(v) as ElementNode, key: screenKey(v) ?? i })
         : h(Fragment, { key: i }, [renderDeep(v)]),
     );
   }
-  if (isElement(value)) return h(ElementRenderer, { node: toRaw(value) as ElementNode });
+  if (isElement(value)) {
+    return h(ElementRenderer, { node: toRaw(value) as ElementNode, key: screenKey(value) });
+  }
   return null;
+}
+
+/** Screens mount fresh: a list and a form of the same shape must not share local state. */
+export function screenKey(value: unknown): string | undefined {
+  const id = (toRaw(value) as ElementNode).screenId;
+  return id === undefined ? undefined : `screen:${id}`;
 }
 
 const isElement = (value: unknown): boolean =>

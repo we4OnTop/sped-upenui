@@ -474,6 +474,8 @@ function getValidationErrorCounts(
     "type-mismatch": 0,
     "unknown-function": 0,
     "query-cycle": 0,
+    "template-recursion": 0,
+    "unknown-screen": 0,
     "no-root": 0,
   };
 

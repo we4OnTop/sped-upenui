@@ -120,6 +120,11 @@ export interface PromptOptions {
   editMode?: boolean;
   /** Enable inline mode — LLM can respond with text + optional openui-lang fenced code. */
   inlineMode?: boolean;
+  /**
+   * Teach whole applications: screens (`@Outlet`, `@Go`, `@Back`) and templates
+   * (`Kpi(label, value) = ...`), written compactly. Turns on `bindings` by default.
+   */
+  appMode?: boolean;
   /** Enable Query(), Mutation(), @Run, tool workflow. Default: true if tools provided. */
   toolCalls?: boolean;
   /** Enable $variables, @Set, @Reset, interactive filters. Default: true if toolCalls. */

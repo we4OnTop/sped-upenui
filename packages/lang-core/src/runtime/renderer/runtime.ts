@@ -9,6 +9,7 @@ import { createStreamingParser, type StreamParser } from "../../parser/parser";
 import type { OpenUIError, ParseResult } from "../../parser/types";
 import { evaluateRoot, type EvalContext } from "../evaluate-tree";
 import { evaluate, type EvaluationContext } from "../evaluator";
+import { currentScreen, isQueryActive } from "../navigation";
 import { createQueryManager, type QueryManager, type QuerySnapshot } from "../queryManager";
 import { createStore } from "../store";
 import { createTriggerAction } from "./actions";
@@ -342,6 +343,8 @@ export function createRendererRuntime(options: RendererOptions): RendererRuntime
           view.evaluationContext,
           {
             extraDeps: frame.scriptDeps,
+            isActive: isQueryActive(result, store),
+            screen: result ? currentScreen(result, store) : undefined,
           },
         );
       },

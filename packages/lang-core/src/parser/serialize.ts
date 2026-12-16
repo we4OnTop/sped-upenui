@@ -82,7 +82,7 @@ export function serializeASTNode(node: ASTNode, calls: ReadonlyMap<string, CallD
         node.entries
           .map(
             ([k, v]) =>
-              `${/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)}: ${serializeASTNode(v, calls)}`,
+              `${/^[\p{L}_$][\p{L}\p{M}\w$]*$/u.test(k) ? k : JSON.stringify(k)}: ${serializeASTNode(v, calls)}`,
           )
           .join(", ") +
         "}"

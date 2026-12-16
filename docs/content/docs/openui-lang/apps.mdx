@@ -1,0 +1,71 @@
+---
+title: Applications
+description: Build applications with several screens in one compact program.
+---
+
+One OpenUI Lang program can hold a whole application: screens, navigation between them, and the data each one needs. Templates keep it short.
+
+Turn both on in the prompt with `appMode`. The parser and the renderers need no setting.
+
+```ts
+generateSystemPrompt({ library: librarySpec, promptOptions: { appMode: true, tools } });
+```
+
+The default library works for this. [`@openuidev/mui-library`](/docs/api-reference/mui-library) is made for it: its components stand for larger parts of an application, such as a table with search and pages or a form for a record.
+
+With your own component library, pass `examples` written with your components. The prompt then leaves out its built-in examples, which use the components of the default library.
+
+## Screens
+
+Any component statement can be a screen. `@Outlet` marks where the current one renders.
+
+```openui-lang
+root = Stack([Nav("Overview", home), Nav("Orders", list), @Outlet(home)])
+Nav(label, to) = Button(label, @Go(to), $screen == to ? "primary" : "tertiary")
+home = TextContent("Welcome")
+list = Stack([@Each(orders.rows, "o", Button(o.customer, @Go(detail, {id: o.id})))])
+detail = Stack([TextContent(order.customer), Button("Back", @Back())])
+orders = Query("list_orders", {}, {rows: []})
+order = Query("get_order", {id: $id}, {})
+```
+
+| Syntax                    | Meaning                                                                                    |
+| :------------------------ | :----------------------------------------------------------------------------------------- |
+| `@Outlet(home)`           | Renders the current screen, starting with `home`. What is around it stays on every screen. |
+| `@Go(detail, {id: o.id})` | Opens `detail` and sets `$id`.                                                             |
+| `@Back()`                 | Returns to the previous screen, with the `$variables` that `@Go` replaced.                 |
+| `$screen == home`         | True while `home` is open.                                                                 |
+
+Without an `@Outlet`, a screen opened with `@Go` replaces the whole page, and `@Go(root)` returns to it.
+
+### Data
+
+A query runs when a screen that reads it opens. While the screen is closed the query keeps its result, but does not refresh or follow state. A query read outside the screens, or by nothing, runs on load.
+
+### Saving and restoring
+
+The current screen and the history are part of the state (`$screen` and `$back`), so `onStateUpdate` saves them and `initialState` restores them. To open a screen from a URL, pass it:
+
+```tsx
+<Renderer library={library} response={program} initialState={{ $screen: "detail", $id: "A1" }} />
+```
+
+## Templates
+
+`Name(param, param) = expression` defines a template. Call it like a component.
+
+```openui-lang
+root = Stack([Kpi("MRR", "$412k"), Kpi("ARR", "$4.9M")])
+Kpi(label, value) = Card([TextContent(label, "small"), TextContent(value, "large-heavy")])
+```
+
+- Arguments may be anything: text, data, components, a `$variable`, an action, or a screen. A missing argument is null.
+- A template with the name of a library component wraps it: inside its own body, the name means the library's component.
+- A template cannot call itself.
+- A template may also hold a `Query`: `orders = List("list_orders")` with `List(tool) = Query(tool, {}, {rows: []})`.
+
+The parser expands templates, so the library and your components see ordinary component calls.
+
+## Support
+
+Screens and templates work in the React, Vue, Svelte and Angular renderers. The Swift and Kotlin packages have their own parsers and do not support them yet.

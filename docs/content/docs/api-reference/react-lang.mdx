@@ -130,6 +130,7 @@ interface PromptOptions {
   toolExamples?: string[];
   editMode?: boolean;
   inlineMode?: boolean;
+  appMode?: boolean;
   /** Enable Query(), Mutation(), @Run, built-in functions. Default: true if tools provided. */
   toolCalls?: boolean;
   /** Enable $variables, @Set, @Reset, built-in functions. Default: true if toolCalls. */
@@ -570,6 +571,8 @@ function useSetFieldValue(): (
   shouldTriggerSaveCallback?: boolean,
 ) => void;
 function useFormName(): string | undefined;
+// The screen on show (see Applications); undefined without an @Outlet
+function useCurrentScreen(): string | undefined;
 function useSetDefaultValue(options: {
   formName?: string;
   componentType?: string;

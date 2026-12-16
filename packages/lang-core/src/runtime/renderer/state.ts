@@ -1,20 +1,10 @@
 /**
  * Ported from react-lang 1.2.0 hooks/useOpenUIState.ts and context.ts.
  */
+import { unwrapFieldValue } from "../navigation";
 import type { Store } from "../store";
 
-/** Unwrap { value, componentType } wrapper from form field entries. Returns raw value. */
-export function unwrapFieldValue(v: unknown): unknown {
-  if (
-    v &&
-    typeof v === "object" &&
-    !Array.isArray(v) &&
-    "value" in (v as Record<string, unknown>)
-  ) {
-    return (v as Record<string, unknown>).value;
-  }
-  return v;
-}
+export { unwrapFieldValue };
 
 type GetFieldValue = (formName: string | undefined, name: string) => unknown;
 type SetFieldValue = (

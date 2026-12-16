@@ -210,6 +210,14 @@ const builtins: BuiltinFunction[] = [
     params: z.object({ array: array(), varName: z.string(), template: z.any() }),
     lazy: true,
   },
+  {
+    // Lowered by the parser to an expression over $screen, so the evaluator never runs it.
+    name: "Outlet",
+    description:
+      "Where the current screen renders. Starts with the screen given, and shows the one @Go opens",
+    params: z.object({ home: named("screen") }),
+    lazy: true,
+  },
 ];
 
 /** All built-in functions by name, in prompt order. */
@@ -224,6 +232,8 @@ export const ACTION_STEPS = {
   OpenUrl: "open_url",
   Set: "set",
   Reset: "reset",
+  Go: "go",
+  Back: "back",
 } as const;
 
 /** A schema that only names its type in prompt signatures, e.g. `$variable`. */
@@ -323,6 +333,23 @@ const builtinSteps: BuiltinStep[] = [
       description:
         'Reset $variables to their declared defaults; pass several to reset each (e.g. @Reset($title, $priority) restores $title="" and $priority="medium")',
       params: z.object({ variable: named("$variable") }),
+    }),
+    lazy: true,
+  },
+  {
+    ...defineAction({
+      name: "Go",
+      description:
+        "Open a screen: any component statement, by name. Each key of params sets the $variable of that name, e.g. @Go(order, {id: o.id}) sets $id",
+      params: z.object({ screen: named("screen"), params: z.any().optional() }),
+    }),
+    lazy: true,
+  },
+  {
+    ...defineAction({
+      name: "Back",
+      description: "Return to the previous screen, with the $variables it had",
+      params: z.object({}),
     }),
     lazy: true,
   },
