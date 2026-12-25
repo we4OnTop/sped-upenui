@@ -491,7 +491,11 @@ export function compile(source: string | App): string {
     if (seen.has(e)) return seen;
     seen.add(e);
     app.entities
-      .filter((x) => x.fields.some((f) => f.ref === e))
+      .filter((x) =>
+        x.fields.some(
+          (f) => f.ref === e || f.formula?.split(/[^\w.]/).some((p) => p.split(".")[1] === e),
+        ),
+      )
       .forEach((x) => affected(x.name, seen));
     return seen;
   };

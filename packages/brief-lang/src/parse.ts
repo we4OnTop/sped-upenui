@@ -344,7 +344,11 @@ function parseField(src: string, names: Names): Field | null {
     .replace(/^(enum|options?|one of)\b ?:? ?/i, "")
     .trim();
   // Kept as a candidate; resolve() accepts it only if every name in it is a numeric field.
-  if (f.default && /(\S [-+*/] \S)|\*|\w\/\w/.test(f.default)) f.formula = f.default;
+  if (
+    f.default &&
+    /(\S [-+*/] \S)|\*|\w\/\w|^(count|sum|avg|min|max)\b.|^[^\s@]+\.[^\s@]+$/i.test(f.default)
+  )
+    f.formula = f.default;
   const ref = /^(?:->|ref\b|link to\b) ?:? ?(.+)$/i.exec(spec);
   if (ref) return { ...f, type: "ref", ref: unquote(ref[1]!.replace(/[,(].*$/, "")) };
   const opts = list(spec);
@@ -520,6 +524,14 @@ class PageParser {
         else out.push(b);
       }
     };
+    lines = lines.filter((l, i) => {
+      // "faq" whose list lost its indentation.
+      let head = i;
+      while (/^([-*•]|\d+[.)]|[qa]:) ?/i.test(lines[head]!.text) && head > 0) head--;
+      if (head === i || !/^(faq|steps)$/i.test(lines[head]!.text)) return true;
+      lines[head]!.kids.push(l);
+      return false;
+    });
     for (const l of lines) {
       const src = l.text.replace(/^(bullet|item|feature)s?:? (?=\S)/i, "- ");
       const line = src.replace(
@@ -594,7 +606,7 @@ class PageParser {
         const eq = bare ? null : /^(.*?) ?[=:] ?(.+)$/.exec(rest);
         if (!eq && !bare && !l.kids.length) return null;
         const src = bind(eq ? eq[2]! : bare ? rest : "");
-        const by = / by (\w+)(?=$| where )/i.exec(src);
+        const by = / by (\w+(?:\.\w+)?)(?=$| where )/i.exec(src);
         let { expr, aggs } = parseAggs(src.replace(by?.[0] ?? "\0", ""), warn);
         // "Profit / Total sales": stats may use earlier stats by their label.
         const uses = [...this.stats]
@@ -649,7 +661,7 @@ class PageParser {
         const body = rest.slice(shape?.[0].length ?? 0);
         const eq = /^([^=]*?) ?[:=] ?((?:count|sum|avg|average|mean|min|max)\b.*)$/i.exec(body);
         const src = bind(eq ? eq[2]! : body);
-        const by = / (?:by|per|over) (\w+)/i.exec(src);
+        const by = / (?:by|per|over) (\w+(?:\.\w+)?)/i.exec(src);
         const agg = parseAggs(src.replace(by?.[0] ?? "\0", ""), warn).aggs[0];
         if (!agg)
           return rest && !l.kids.length && !/ by /i.test(rest)
@@ -733,7 +745,12 @@ class PageParser {
       }
       case "row":
       case "columns":
-        return l.kids.length ? [{ kind: "row", title: "", kids: kids() }] : null;
+        return l.kids.length
+          ? [
+              ...(rest ? [{ kind: "text" as const, text: `## ${unquote(rest)}` }] : []),
+              { kind: "row", title: "", kids: kids() },
+            ]
+          : null;
       case "tabs":
         return l.kids.length
           ? [
@@ -771,14 +788,22 @@ class PageParser {
     const parts = [rest];
     const actions: RowAction[] = [];
     const prose: Line[] = [];
+    const own = this.entity(/^\w+/.exec(rest)?.[0] ?? "");
     for (const k of l.kids) {
       // Copy written under a listing, or a second listing that only names the columns.
       if (/^(#|[-*•] .*[a-z] [a-z])/.test(k.text) || k.kids.length) {
         prose.push(k);
         continue;
       }
-      k.text = k.text.replace(/^(?:cards|card|table) .+?: ?/i, "");
-      const t = this.names.bind(k.text.replace(/^[-*•] /, ""));
+      let t = this.names.bind(k.text.replace(/^[-*•] /, ""));
+      const block =
+        /^(table|cards?|list|board|detail|stat|chart|note|form|tabs|row|faq|steps) (\w+)/.exec(t);
+      if (block && /^(table|cards?|list)$/.test(block[1]!) && this.entity(block[2]!) === own)
+        t = t.replace(/^.+?(: ?|$)/, "");
+      else if (block) {
+        prose.push(k);
+        continue;
+      }
       const act = /^(?:action|button) (.+)$/i.exec(k.text.replace(/^[-*•] /, ""));
       if (!act) {
         parts.push(
@@ -788,6 +813,8 @@ class PageParser {
         );
         continue;
       }
+      // "action Return" repeats one declared with the data.
+      if (own?.actions.some((a) => same(a.label, unquote(act[1]!)))) continue;
       const action = parseAction(act[1]!, this.names, warn);
       if (action) actions.push(action);
     }
@@ -868,6 +895,8 @@ export function parse(src: string): App {
   const names = new Names();
   const pages: { name: string; lines: Line[] }[] = [];
   const data: { title: string; lines: Line[]; n: number }[] = [];
+  let last:
+    { name: string; lines: Line[] } | { title: string; lines: Line[]; n: number } | undefined;
   for (const l of toTree(src)) {
     const m = isHeader(l.text, l.indent) ? HEADER.exec(l.text) : null;
     const name = unquote((m?.[2] ?? "").replace(/:$/, ""));
@@ -885,22 +914,23 @@ export function parse(src: string): App {
             .split(/ ?, ?/)
             .map((text) => ({ n: l.n, text, indent: 0, kids: [] }))
         : [];
+      last = { title, lines: [...fields, ...l.kids], n: l.n };
       put(
         data,
-        { title, lines: [...fields, ...l.kids], n: l.n },
+        last,
         data.findIndex((d) => same(d.title, title)),
       );
-    } else if (kw === "page")
+    } else if (kw === "page") {
+      last = { name, lines: l.kids };
       put(
         pages,
-        { name, lines: l.kids },
+        last,
         pages.findIndex((p) => squash(p.name) === squash(name)),
       );
-    // Lines outside any section belong to the page above them, or to a home page.
-    else
-      (pages[pages.length - 1] ?? (pages.push({ name: "Home", lines: [] }), pages[0]!)).lines.push(
-        l,
-      );
+      // Lines that lost their indentation belong to the section above them, or to a home page.
+    } else if (last && ("name" in last || !(/^#/.test(l.text) || KEYWORD.test(l.text))))
+      last.lines.push(l);
+    else pages.push((last = { name: "Home", lines: [l] }));
   }
   // Actions name fields, so they wait until every field is known.
   const deferred: (() => void)[] = [];
@@ -993,14 +1023,38 @@ function resolve(app: App, names: Names) {
     src: string,
     self?: Field,
   ): Pick<Field, "formula" | "type" | "options"> | null => {
-    const unit = /^(.+?) (day|week|month|year)s?$/i.exec(names.bind(src));
+    // "sum Line.total" on the record its lines link to; written as the path sum.Line.total.
+    const bound = names
+      .bind(src)
+      .replace(
+        /\b(count|sum|avg|min|max) ?\(? ?(?:of )?([A-Za-z]\w*)(?: ?[. ] ?([A-Za-z]\w*))? ?\)?/gi,
+        (all, fn: string, child: string, of?: string) => {
+          const c = entity(child);
+          const f = c && of ? field(c, of) : undefined;
+          return c?.fields.some((x) => x.ref && same(x.ref, e.name)) && (f || /count/i.test(fn))
+            ? [fn.toLowerCase(), c.name, ...(f ? [f.name] : [])].join(".")
+            : all;
+        },
+      );
+    const unit = /^(.+?) (day|week|month|year)s?$/i.exec(bound);
     const used: Field[] = [];
     let ok = true;
-    const text = (unit?.[1] ?? names.bind(src))
-      .replace(/[\p{L}_][\p{L}\p{N}_]*(?: ?\. ?[\p{L}\p{N}_]+)?/gu, (path) => {
+    const text = (unit?.[1] ?? bound)
+      .replace(/[\p{L}_][\p{L}\p{N}_]*(?: ?\. ?[\p{L}\p{N}_]+){0,2}/gu, (path) => {
         if (/^today$/i.test(path))
           return (used.push({ name: "today", label: "", type: "date", required: false }), "today");
-        const [a, b] = path.split(/ ?\. ?/) as [string, string?];
+        const [a, b, c] = path.split(/ ?\. ?/) as [string, string?, string?];
+        if (/^(count|sum|avg|min|max)$/.test(a) && entity(b!))
+          return (
+            used.push({
+              name: a,
+              label: "",
+              required: false,
+              type:
+                (a !== "count" && entity(b!)!.fields.find((f) => f.name === c)?.type) || "number",
+            }),
+            path
+          );
         const x = field(e, a);
         const y = b && x?.ref ? field(entity(x.ref)!, b) : undefined;
         if (!x || x === self || (b && !y)) return ((ok = false), path);
@@ -1075,7 +1129,17 @@ function resolve(app: App, names: Names) {
       // "where company = Company" on a detail page: that scoping is automatic.
       if (typeof c.value === "string" && (!f || f.type === "ref") && entity(c.value.split(".")[0]!))
         return [];
+      if (
+        typeof c.value === "string" &&
+        /^(the )?(current|this|selected|opened)( (?!user)\w+)?$/i.test(c.value) &&
+        (!f || f.type === "ref")
+      )
+        return [];
       if (!f) return (warn(`${e.label} has no field "${c.field}"`), []);
+      if (/^(the )?(current|logged.in) user$|^me$/i.test(String(c.value)))
+        warn(
+          `"${String(c.value)}" needs sign-in, which the host app must add; nothing matches until then`,
+        );
       if (
         f.type === "date" &&
         [c.value]
@@ -1112,7 +1176,8 @@ function resolve(app: App, names: Names) {
     for (const k of ["field", "by"] as const) {
       if (!a[k]) continue;
       const f =
-        field(e, a[k]!) ??
+        (a[k]!.includes(".") ? derive(e, a[k]!) : undefined) ??
+        field(e, a[k]!.replace(/^.*\./, "")) ??
         (k === "by" && /^(month|week|day|year|date|time)$/i.test(a[k]!)
           ? e.fields.find((x) => x.type === "date")
           : undefined);

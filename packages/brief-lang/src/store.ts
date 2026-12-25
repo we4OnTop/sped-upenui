@@ -222,7 +222,29 @@ export function createStore(app: App, now = Date.now()) {
     if (!f.formula || depth > 5) return r[f.name] ?? "";
     const at = (path: string): [Field?, string?] => {
       if (path === "today") return [{ type: "date" } as Field, iso(now)];
-      const [a, b] = path.split(".") as [string, string?];
+      const [a, b, c] = path.split(".") as [string, string?, string?];
+      if (b && tables[b] && !e.fields.some((y) => y.name === a)) {
+        // sum.Line.total: over the records that link to this one.
+        const child = entity(b);
+        const links = child.fields.filter((y) => y.ref === e.name);
+        const y = child.fields.find((z) => z.name === c);
+        const rows = tables[b]!.filter((x) => links.some((l) => x[l.name] === r["id"]));
+        const vs = y ? rows.map((x) => Number(raw(child, y, x, depth + 1)) || 0) : [];
+        const sum = vs.reduce((p, q) => p + q, 0);
+        const v =
+          a === "count"
+            ? rows.length
+            : !vs.length
+              ? 0
+              : a === "avg"
+                ? sum / vs.length
+                : a === "min"
+                  ? Math.min(...vs)
+                  : a === "max"
+                    ? Math.max(...vs)
+                    : sum;
+        return [{ type: "number" } as Field, String(Math.round(v * 100) / 100)];
+      }
       const x = e.fields.find((y) => y.name === a)!;
       if (!b) return [x, raw(e, x, r, depth + 1)];
       const other = entity(x.ref);

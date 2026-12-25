@@ -61,6 +61,34 @@ describe("pages", () => {
   });
 });
 
+it("survives lost or wrong indentation", () => {
+  const app = check(`data Order
+title*
+status: new, paid
+action Pay: status = paid where status = new
+page Home
+ stat New = count Order where status = new
+ page Orders
+ table Order
+  action Pay
+ page Order details
+ detail Order
+  table Line where order = current
+data Line
+ order -> Order`);
+  expect(app.warnings).toEqual([]);
+  expect(app.entities[0]).toMatchObject({
+    fields: [{ name: "title" }, { name: "status" }],
+    actions: [{ label: "Pay" }],
+  });
+  expect(app.pages.map((p) => p.blocks.map((b) => b.kind).join())).toEqual([
+    "stat",
+    "table",
+    "detail,table",
+    "table",
+  ]);
+});
+
 describe("derived values", () => {
   const app = check(`data Room
   name
@@ -99,6 +127,45 @@ page Stays
     expect(await list(4)).toEqual([]);
     expect(app.pages[0]!.blocks[2]).toMatchObject({ suffix: "%", expr: "(({0}) / ({1})) * 100" });
   });
+});
+
+it("adds up linked records, and groups through links", async () => {
+  const app = check(`data Client
+  name
+  city
+  row Ann, Rome
+  row Bob, Oslo
+data Invoice
+  title
+  client -> Client
+  total = sum Line.price
+  open = total - sum of Payment amount
+  row A, Ann
+  row B, Bob
+data Line
+  invoice -> Invoice
+  price: money
+  row A, 10
+  row A, 5
+  row B, 7
+data Payment
+  invoice -> Invoice
+  amount
+  row A, 4
+page Home
+  chart Sales = sum Invoice.total by client.city`);
+  expect(app.warnings).toEqual([]);
+  const s = createStore(app, NOW);
+  const { rows } = (await s["list"]!({ entity: "Invoice" })) as Any;
+  expect(rows.map((r: Any) => [r._.total, r.open])).toEqual([
+    ["$15", "11"],
+    ["$7", "7"],
+  ]);
+  const { entity, ...agg } = (app.pages[0]!.blocks[0] as Any).agg;
+  expect(((await s["aggregate"]!({ entity, ...agg })) as Any).rows).toEqual([
+    { label: "Rome", value: 15 },
+    { label: "Oslo", value: 7 },
+  ]);
 });
 
 describe("silence means default", () => {
