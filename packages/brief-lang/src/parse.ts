@@ -667,7 +667,11 @@ class PageParser {
             expr: isArithmetic(m[2]!) ? m[2]! : "{0}",
             aggs,
             prefix: m[1]!.trim(),
-            suffix: m[3] ?? (/%|percent/i.test(title) || /\* ?100$/.test(expr) ? "%" : ""),
+            suffix:
+              m[3] ??
+              (/%|percent|\b(rate|margin|share|ratio)\b/i.test(title) && /100/.test(expr)
+                ? "%"
+                : ""),
           },
         ];
       }

@@ -360,16 +360,20 @@ export function compile(source: string | App): string {
       case "stat": {
         const names = b.aggs.map((a) => aggregate(a, ctx));
         const math = b.expr.replace(/\{(\d+)\}/g, (_, i) => `${names[+i]}.value`);
+        const isMoney = (a: Agg) =>
+          a.fn !== "count" &&
+          entity(a.entity).fields.find((f) => f.name === a.field)?.type === "money";
+        // Money divided by something else is still money; money by money is a ratio.
+        const [over = [], under = []] = b.expr
+          .split("/")
+          .map((part) => [...part.matchAll(/\{(\d+)\}/g)].map((m) => b.aggs[+m[1]!]!));
         const money =
-          b.aggs.length > 0 &&
+          over.length > 0 &&
           !b.prefix &&
           !b.suffix &&
-          b.aggs.every(
-            (a) =>
-              a.fn !== "count" &&
-              entity(a.entity).fields.find((f) => f.name === a.field)?.type === "money",
-          ) &&
-          !b.expr.includes("/");
+          b.expr.split("/").length < 3 &&
+          over.every(isMoney) &&
+          !under.some(isMoney);
         const value = !names.length
           ? q(b.expr)
           : b.expr === "{0}" && !b.prefix && !b.suffix
@@ -464,9 +468,10 @@ export function compile(source: string | App): string {
         query(e, "get", `id: $${e}__sel${guards(b)}`, `{id: "", _: {}, _can: {}, _label: ""}`),
       );
     }
+    const titled = p.blocks[0]?.kind === "text" && p.blocks[0].text.startsWith("#");
     const body = def(
       "page",
-      `Stack([${[`TextContent(${q(p.name)}, "large-heavy")`, ...layout(p.blocks, ctx)].join(", ")}], "column", "l")`,
+      `Stack([${[...(titled ? [] : [`TextContent(${q(p.name)}, "large-heavy")`]), ...layout(p.blocks, ctx)].join(", ")}], "column", "l")`,
     );
     // A detail page is reached by opening a record, if another page lists that record type.
     const reached = [...guarded.keys()].some((e) =>

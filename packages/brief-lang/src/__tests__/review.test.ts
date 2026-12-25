@@ -182,6 +182,17 @@ page Home
   ]);
 });
 
+it("gives numbers the right unit", () => {
+  const out = compile(
+    check(
+      "data T\n km: number\n cost: money\n l: number\npage P\n stat A = sum T.cost / sum T.km\n stat B = sum T.l / sum T.km * 100\n stat Cost share = sum T.cost / sum T.cost * 100",
+    ),
+  );
+  expect([...out.matchAll(/(".?") \+ @Round\(.*?\) \+ (".?")/g)].map((m) => m[1]! + m[2]!)).toEqual(
+    ['"$"""', '""""', '"""%"'],
+  );
+});
+
 describe("silence means default", () => {
   it("lists every record type, opens it with its linked records, and puts its actions on every listing", () => {
     const app = check(`data Car
