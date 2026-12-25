@@ -1,0 +1,19 @@
+{
+  "name": "@openuidev/brief-lang",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Brief: an intent-level app language for LLMs that compiles to OpenUI Lang",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@openuidev/lang-core": "workspace:^",
+    "vitest": "^4.0.18"
+  }
+}
