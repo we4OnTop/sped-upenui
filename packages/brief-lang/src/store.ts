@@ -458,7 +458,8 @@ export function createStore(app: App, now = Date.now()) {
         const vs = rs.map((r) => r[f.name]!).filter((v) => v !== "");
         if (!vs.length) return 0;
         if (f.type === "date") return vs.sort()[a["fn"] === "min" ? 0 : vs.length - 1]!;
-        const ns = vs.map(Number);
+        const ns = vs.map(Number).filter((x) => !Number.isNaN(x));
+        if (!ns.length) return 0;
         const sum = Math.round(ns.reduce((x, y) => x + y, 0) * 100) / 100;
         return a["fn"] === "avg"
           ? Math.round((sum / ns.length) * 10) / 10
