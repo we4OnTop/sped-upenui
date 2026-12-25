@@ -1345,6 +1345,36 @@ function resolve(app: App, names: Names) {
   };
   for (const p of app.pages) p.blocks = walk(p.blocks);
 
+  // Every editable list already has these dialogs, and an "Edit" form on a page would add a record.
+  for (const p of app.pages) {
+    const lists = p.blocks.flatMap((b) =>
+      "actions" in b && b.kind !== "detail" && !b.readonly ? [b.entity] : [],
+    );
+    let dropped: string | undefined;
+    p.blocks = p.blocks.filter((b) => {
+      if (
+        b.kind !== "form" ||
+        !b.entity ||
+        !(
+          /^(edit|update|delete)\b/i.test(b.title) ||
+          (/^(add|new|create)\b/i.test(b.title) && lists.includes(b.entity))
+        )
+      )
+        return true;
+      dropped = b.entity;
+      return false;
+    });
+    if (dropped && !p.blocks.length)
+      p.blocks.push({
+        kind: "table",
+        entity: dropped,
+        fields: [],
+        where: [],
+        readonly: false,
+        actions: [...entity(dropped)!.actions],
+      });
+  }
+
   // Silence means default. Every record type is listed somewhere, and opens with its linked records.
   const listing = (kind: "table" | "detail", e: Entity): Block => ({
     kind,

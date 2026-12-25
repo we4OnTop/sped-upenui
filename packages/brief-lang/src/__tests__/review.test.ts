@@ -229,6 +229,17 @@ it("turns page buttons that change a record into row actions, once", () => {
   ]);
 });
 
+it("drops forms that repeat the built-in dialogs", () => {
+  const app = check(
+    "data Member\n name\npage Members\n table Member\n form Add Member\n form Edit Member\npage Join\n form New Member\npage Edit\n form Edit Member",
+  );
+  expect(app.pages.map((p) => p.blocks.map((b) => b.kind).join())).toEqual([
+    "table",
+    "form",
+    "table",
+  ]);
+});
+
 describe("silence means default", () => {
   it("lists every record type, opens it with its linked records, and puts its actions on every listing", () => {
     const app = check(`data Car
