@@ -233,6 +233,9 @@ the first token; running the checks takes several seconds of the last step.
 - **With this model most of the gain is reached when the interactive parts arrive.** Checking added one
   behaviour in a hundred (only the apps it changed, and those hit by compiler fixes, were tested again).
   Set `reviews: 0` to save its tokens.
+- **Use a stronger model for `review`, too.** gpt-oss-20b left the interactive part out of five of the first
+  six outlines and wrote a note or buttons without effect instead. Claude Haiku noticed that in every
+  review; the six good outlines it left as they were.
 - **Use a stronger model for `widget` and `test` than for the outline.** Two parts written by gpt-oss-20b
   (theatre, till) were half as long and started at the first attempt, but checks written by Haiku found two
   real faults in each, for example a refused sale that still lowered the stock. gpt-oss repaired one of the

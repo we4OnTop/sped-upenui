@@ -76,19 +76,35 @@ const split = (src: string): string[] => {
   }
   return res;
 };
-/** Adds or replaces the sections of `patch`, except those that would lose something. */
+/** The field or action a line of a data section is about. */
+const subject = (line: string) => key(line.split(/[*:=]|->/)[0]!);
+/**
+ * Adds or replaces the sections of `patch`, except those that would lose something. Fields the patch
+ * leaves out are kept. A page may lose blocks to a new widget: they stood in for it.
+ */
 export function merge(brief: string, patch: string): string {
   const name = (section: string) => key(section.split("\n")[0]!);
-  for (const s of split(patch)) {
-    if (!/^\W*(data|page)\b/i.test(s)) continue;
+  for (let s of split(patch)) {
+    const type = /^\W*(data|page)\b/i.exec(s)?.[1]!.toLowerCase();
+    if (!type) continue;
     const parts = split(brief);
     const at = parts.findIndex((x) => name(x) === name(s));
+    if (at >= 0 && type === "data") {
+      const has = new Set(s.split("\n").map(subject));
+      const kept = parts[at]!.split("\n").filter((l) => l.trim() && !has.has(subject(l)));
+      s = [s.trimEnd(), ...kept].join("\n");
+    }
     if (at < 0) parts.push(s);
     else parts[at] = s;
     const next = parts.join("\n");
     const [a, b] = [parse(brief), parse(next)];
-    const has = facts(b);
-    if (b.warnings.length <= a.warnings.length && [...facts(a)].every((x) => has.has(x)))
+    const [had, has] = [facts(a), facts(b)];
+    const gained = [...has].some((x) => x.startsWith("widget ") && !had.has(x));
+    const own = `${name(s).slice(4)} `;
+    if (
+      b.warnings.length <= a.warnings.length &&
+      [...had].every((x) => has.has(x) || (type === "page" && gained && x.startsWith(own)))
+    )
       brief = next;
   }
   return brief;
@@ -338,10 +354,11 @@ export async function build(request: string, options: BuildOptions): Promise<Upd
     const review = async () => {
       for (let i = 0; i < reviews; i++) {
         const before = brief;
+        const warned = last.app.warnings.map((w) => `- ${w.message}`).join("\n");
         const patch = await ask(
           "review",
           PROMPT,
-          `${request}\n\nThe app for this request already exists:\n${before}\n\nGo through the request point by point. If something is missing or wrong, output only the data and page sections that must be added or changed, each one complete. If nothing is missing, output only OK.`,
+          `${request}\n\nThe app for this request already exists:\n${before}\n\n${warned && `Reading it caused these warnings:\n${warned}\n\n`}Go through the request point by point. A note or a button without effect does not do what was asked: what the other blocks cannot do needs a widget. If something is missing or wrong, output only the data and page sections that must be added or changed, each one complete. If nothing is missing, output only OK.`,
         );
         const loop = findLoop(`${patch}\n`);
         brief = merge(before, loop < 0 ? patch : patch.slice(0, loop));

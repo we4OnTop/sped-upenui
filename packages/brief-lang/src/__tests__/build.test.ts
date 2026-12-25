@@ -178,7 +178,7 @@ it("links records by the name they are shown with", async () => {
 
 describe("merge", () => {
   it("accepts what adds and refuses what loses", () => {
-    expect(merge(APP, "data Show\n  title*")).toBe(APP);
+    expect(merge(APP, "data Show\n  title*")).toBe(APP.trimEnd());
     expect(
       merge(APP, "data Booking\n  show -> Show\n  guest*\n  seat: number\n  status: booked"),
     ).toBe(APP);
@@ -214,4 +214,22 @@ it("understands empty as a missing value, unless it is an option", async () => {
   expect(await names(free!.where)).toEqual(["Ann"]);
   expect(await names(dry!.where)).toEqual(["Bo"]);
   expect(compile(app)).toContain('"Guest: no Spot"');
+});
+
+it("a review can replace stand-ins by a widget and keeps fields it forgot", () => {
+  const before = `app Trainer
+data Workout
+  name*
+  total time: number
+page Timer
+  stat Rounds = count Workout
+  button Pause`;
+  const widget = "  widget Timer of Workout: counts down";
+  const after = merge(before, `data Workout\n  name*\n  rounds: number\npage Timer\n${widget}`);
+  expect(after).toContain("total time: number");
+  expect(after).toContain("rounds: number");
+  expect(after).toContain(widget);
+  expect(after).not.toContain("button Pause");
+  // Without a new widget nothing may go.
+  expect(merge(before, "page Timer\n  note Info: soon")).toBe(before);
 });
