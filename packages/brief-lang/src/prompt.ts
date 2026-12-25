@@ -16,6 +16,7 @@ page Title         one screen; indent its blocks
   detail Name       one opened record
   form Title        with indented fields, for visitors to send something
   button Label -> Page          also: -> new Name
+  widget Title of Name, Name: what it shows, what people do in it, every rule and number      only for what the other blocks cannot do: plans, timers, games, dragging, simulations. It is programmed separately and can read and change records, so give data a field for everything it must remember.
   row, tabs / tab Title, card Title     containers; indent their content
   faq, steps        with lines "- Title: text"
   note info Title: text
@@ -55,3 +56,25 @@ page Plans
     - Email support
     button Choose Basic -> Sign up
 `;
+
+/** For the sessions that program widgets. */
+export const WIDGET_PROMPT = `Program one interactive part of a web app as an HTML fragment: a short <style> if needed, markup, then one <script>. Plain JavaScript, no libraries, no network, no localStorage, no alert, confirm or prompt. Output only the code.
+
+It runs in its own frame, full width, and its height follows the content. Already styled: h2, h3, button (also class="primary" or "danger"), input, select, label, table, and the classes row (side by side, wraps), card, muted, big, badge. Colours: var(--accent), var(--soft), var(--line), var(--muted), var(--good), var(--bad).
+
+Records are kept by the app. The script can use:
+app.watch(async () => { ... })      runs now and after every change of a record: read and draw here, never save here
+await app.list("Name")      all records of a type. Numbers are numbers, bool is true or false, date is "YYYY-MM-DD", empty is null, a link is the id of the other record. Each also has id and label (its display name)
+await app.save("Name", {field: value})      adds a record and returns its id. With id in the object it changes only the given fields
+await app.remove("Name", id)
+
+Rules:
+- Save what must still be there tomorrow. Keep passing things (a selection, a running clock, a half-filled cart) in variables that a redraw does not reset.
+- Use only the record types and fields listed, spelled exactly like that. The records are samples: lists can be empty and values null or odd.
+- Do everything the description and the request ask of this part, including its rules, limits and messages. Show messages in the page.
+- Put record text into the page with textContent, never with innerHTML.
+- Drag with pointer events so that touch works, and also allow clicking: first the thing, then the target.`;
+
+/** For the sessions that write sample records. */
+export const DATA_PROMPT = `Write realistic sample records for one record type of an app. Output only CSV: first the header line with the given columns, then the records. Put values that contain a comma in double quotes.
+Use the language of the request, plausible names and numbers, and vary them. Values must agree with each other within a record. Dates are YYYY-MM-DD, spread from some weeks before today to some weeks after it, as fits the column.`;

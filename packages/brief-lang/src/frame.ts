@@ -1,0 +1,76 @@
+/** The document a widget runs in: policy, base styles and the `app` object of WIDGET_PROMPT. */
+
+// No network at all, not even for images: a widget must not be able to send records anywhere.
+const CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; form-action 'none'; base-uri 'none'";
+const STYLE = `:root{--accent:#2563eb;--soft:#f4f4f5;--line:#d9d9de;--muted:#6b7280;--good:#15803d;--bad:#b91c1c}
+*{box-sizing:border-box}body{margin:0;padding:2px;font:15px/1.5 Inter,system-ui,sans-serif;color:#18181b;overflow-x:auto}
+h2,h3{margin:.4em 0;font-size:1.1em}button,input,select{font:inherit;padding:6px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:inherit}
+input[type=range],input[type=checkbox],input[type=radio]{padding:0}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}button.danger{color:var(--bad)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}label{display:inline-flex;gap:6px;align-items:center}
+table{border-collapse:collapse;width:100%}td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}.card{border:1px solid var(--line);border-radius:12px;padding:14px;background:#fff}
+.muted{color:var(--muted)}.big{font-size:2em;font-weight:600}.badge{background:var(--soft);border-radius:99px;padding:2px 10px;font-size:.85em}`;
+
+/** The `app` object of WIDGET_PROMPT, inside the frame. */
+const BRIDGE = `(() => {
+  const waiting = new Map(), watchers = [];
+  let n = 0;
+  const post = (m) => parent.postMessage(m, "*");
+  const call = (name, ...args) => new Promise((ok, no) => { waiting.set(++n, [ok, no]); post({ id: n, call: name, args }); });
+  const fail = (e) => post({ error: String((e && e.message) || e) });
+  const draw = async (f) => { try { await f(); } catch (e) { fail(e); } };
+  addEventListener("error", (e) => fail(e.error || e.message));
+  addEventListener("unhandledrejection", (e) => { e.preventDefault(); fail(e.reason); });
+  addEventListener("message", (e) => {
+    if (e.source !== parent) return;
+    const { id, value, error, changed } = e.data;
+    if (changed) watchers.forEach(draw);
+    const w = waiting.get(id);
+    if (w) { waiting.delete(id); error ? w[1](new Error(error)) : w[0](value); }
+  });
+  let since = 0;
+  // Called by every loop: one that keeps the page busy is stopped, because it would freeze the app too.
+  window.__tick = () => {
+    if (!since) { since = performance.now(); setTimeout(() => (since = 0)); }
+    if (performance.now() - since > 2000) throw new Error("a loop does not end");
+    return true;
+  };
+  window.app = {
+    list: (name) => call("records", name),
+    save: (name, values) => call("save", name, values),
+    remove: (name, id) => call("remove", name, id),
+    watch: (f) => { watchers.push(f); return draw(f); },
+  };
+  const size = () => post({ height: Math.ceil(document.documentElement.getBoundingClientRect().height) });
+  addEventListener("load", () => { new ResizeObserver(size).observe(document.documentElement); size(); });
+})()`;
+
+/** `while (a)` becomes `while (__tick(), a)`, and `for (a; b; c)` becomes `for (a; __tick(), b; c)`. */
+export function guardLoops(js: string): string {
+  let res = "";
+  let at = 0;
+  for (const m of js.matchAll(/\b(for|while)\s*\(/g)) {
+    let i = m.index + m[0].length;
+    if (m[1] === "for") {
+      for (let depth = 0; i < js.length && depth >= 0 && (js[i] !== ";" || depth); i++)
+        depth += "([{".includes(js[i]!) ? 1 : ")]}".includes(js[i]!) ? -1 : 0;
+      // for (x of y) always ends.
+      if (js[i++] !== ";") continue;
+    }
+    if (i < at) continue;
+    res += js.slice(at, i) + (/^\s*;/.test(js.slice(i)) ? "__tick()" : "__tick(),");
+    at = i;
+  }
+  return res + js.slice(at);
+}
+
+export const page = (html: string, extra = "") =>
+  `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}"><style>${STYLE}</style><script>${BRIDGE}${extra}</script></head><body>${
+    // As a module, so that \`await\` works at the top level.
+    html.replace(
+      /<script\b[^>]*>([\s\S]*?)<\/script>/gi,
+      (_, js: string) => `<script type="module">${guardLoops(js)}</script>`,
+    )
+  }</body></html>`;

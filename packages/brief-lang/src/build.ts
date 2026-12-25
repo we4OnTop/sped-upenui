@@ -1,0 +1,321 @@
+/**
+ * Builds an app in steps that only ever add to it, so it can be used, or stopped, at any time:
+ * the app itself, then in parallel sample records, widgets and a review against the request.
+ */
+import { compile } from "./compile";
+import { cells, findLoop, isHeader, key, parse, type App, type Block, type Entity } from "./parse";
+import { DATA_PROMPT, PROMPT, WIDGET_PROMPT } from "./prompt";
+import { createStore } from "./store";
+
+export interface Call {
+  /** For choosing a model or a reasoning setting: "widget" is code, "data" is easy. */
+  task: "app" | "data" | "widget" | "review";
+  system: string;
+  user: string;
+  signal?: AbortSignal;
+}
+export interface Update {
+  app: App;
+  /** OpenUI Lang for <Renderer>. */
+  response: string;
+  /** The same object in every update; records people changed are kept. */
+  tools: ReturnType<typeof createStore>;
+  /** The app itself is still being written. */
+  isStreaming: boolean;
+  brief: string;
+  widgets: Record<string, string>;
+}
+export interface BuildOptions {
+  llm: (call: Call) => AsyncIterable<string>;
+  onUpdate?: (update: Update) => void;
+  /** Tries a widget; returns what is wrong with it. In a browser: `checkWidget`. */
+  check?: (html: string, app: App) => Promise<string | undefined>;
+  /** Passes over the finished app and each widget, looking for what the request still misses. */
+  reviews?: number;
+  /** Sample records per type. */
+  records?: number;
+  /** Stops all sessions; `build` then returns what it has. */
+  signal?: AbortSignal;
+  onError?: (task: Call["task"], error: unknown) => void;
+}
+
+/** Everything a user could miss if it were gone. */
+function facts(app: App): Set<string> {
+  const res = new Set<string>();
+  for (const e of app.entities) {
+    res.add(e.name);
+    for (const f of e.fields) {
+      res.add(`${e.name}.${f.name}`);
+      f.options?.forEach((o) => res.add(`${e.name}.${f.name}=${key(o)}`));
+    }
+    e.actions.forEach((a) => res.add(`${e.name}!${key(a.label)}`));
+  }
+  for (const p of app.pages) {
+    // Pages the compiler adds for a record type move when another page lists it.
+    const auto = app.entities.some((e) => p.name === e.label || p.name === `${e.label} details`);
+    if (!auto) res.add(`page ${key(p.name)}`);
+    const count: Record<string, number> = {};
+    const walk = (bs: Block[]) => {
+      for (const b of bs) {
+        if (b.kind === "widget") res.add(`widget ${key(b.title)}`);
+        else if (!(auto && "actions" in b))
+          res.add(`${key(p.name)} ${b.kind} ${(count[b.kind] = (count[b.kind] ?? 0) + 1)}`);
+        if ("kids" in b) walk(b.kids);
+      }
+    };
+    walk(p.blocks);
+  }
+  return res;
+}
+
+const split = (src: string): string[] => {
+  const res: string[] = [];
+  for (const line of src.trimEnd().split("\n")) {
+    if (!res.length || isHeader(line.trim(), line.search(/\S/))) res.push(line);
+    else res[res.length - 1] += `\n${line}`;
+  }
+  return res;
+};
+/** Adds or replaces the sections of `patch`, except those that would lose something. */
+export function merge(brief: string, patch: string): string {
+  const name = (section: string) => key(section.split("\n")[0]!);
+  for (const s of split(patch)) {
+    if (!/^\W*(data|page)\b/i.test(s)) continue;
+    const parts = split(brief);
+    const at = parts.findIndex((x) => name(x) === name(s));
+    if (at < 0) parts.push(s);
+    else parts[at] = s;
+    const next = parts.join("\n");
+    const [a, b] = [parse(brief), parse(next)];
+    const has = facts(b);
+    if (b.warnings.length <= a.warnings.length && [...facts(a)].every((x) => has.has(x)))
+      brief = next;
+  }
+  return brief;
+}
+
+const describe = (e: Entity) =>
+  `${e.name}: ${e.fields
+    .map(
+      (f) =>
+        `${f.name} (${f.ref ? `id of ${f.ref}` : f.options ? f.options.map((o) => `"${o}"`).join(" | ") : f.type}${f.required ? ", required" : ""}${f.formula ? ", calculated, read-only" : ""})`,
+    )
+    .join(", ")}`;
+
+/** Only the code: models like to wrap it in a fence or a sentence. */
+const code = (s: string) =>
+  s
+    .replace(/^[\s\S]*?```\w*\n/, "")
+    .replace(/\n```[\s\S]*$/, "")
+    .replace(/^[^<]*(?=<)/, "")
+    .trim();
+function syntax(html: string): string | undefined {
+  const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+  if (!scripts.length) return "there is no complete <script>";
+  for (const m of scripts)
+    try {
+      // The frame runs it in an async function. This only compiles it.
+      new Function(`return async () => {${m[1]}\n}`);
+    } catch (e) {
+      if (e instanceof SyntaxError) return `syntax error: ${e.message}`;
+    }
+  return undefined;
+}
+
+export async function build(request: string, options: BuildOptions): Promise<Update> {
+  const { llm, onUpdate, check, reviews = 1, records = 10, signal, onError } = options;
+  let brief = "";
+  let isStreaming = true;
+  let revision = 0;
+  const widgets: Record<string, string> = {};
+  const rows = new Map<string, Record<string, string>[]>();
+  const tools = createStore(parse(""));
+  let last!: Update;
+
+  const publish = async () => {
+    const app = parse(brief);
+    for (const e of app.entities)
+      e.rows = (rows.get(e.name) ?? []).map((r) => e.fields.map((f) => r[f.name]));
+    await tools["adopt"]!({ app });
+    last = {
+      app,
+      response: compile(app, { widgets, revision }),
+      tools,
+      isStreaming,
+      brief,
+      widgets: { ...widgets },
+    };
+    onUpdate?.(last);
+  };
+  const ask = async (task: Call["task"], system: string, user: string) => {
+    let text = "";
+    for await (const part of llm({ task, system, user, signal })) text += part;
+    signal?.throwIfAborted();
+    return text;
+  };
+
+  // ── Sample records: one session per type, after the types it links to ──
+  const filling = new Map<string, Promise<void>>();
+  const fill = (e: Entity) => {
+    const parents = e.fields.flatMap((f) => (f.ref && filling.has(f.ref) ? [f.ref] : []));
+    const run = async () => {
+      await Promise.all(parents.map((p) => filling.get(p)));
+      const known = async (name: string) =>
+        ((await tools["records"]!({ entity: name })) as { label: string }[]).map((r) => r.label);
+      const fields = e.fields.filter(
+        (f) => !f.formula && f.type !== "image" && (!f.ref || parents.includes(f.ref)),
+      );
+      const columns = await Promise.all(
+        fields.map(async (f) =>
+          f.ref
+            ? `${f.label}: one of ${(await known(f.ref)).join(" | ")}`
+            : `${f.label}: ${f.options ? `one of ${f.options.join(" | ")}` : f.type === "bool" ? "yes or no" : f.type}`,
+        ),
+      );
+      const csv = await ask(
+        "data",
+        DATA_PROMPT,
+        `Request: ${request}\n\nToday is ${new Date().toDateString()}. Write ${records} records of "${e.label}" with these columns:\n${columns.join("\n")}`,
+      );
+      const lines = csv
+        .replace(/^```.*$/gm, "")
+        .split("\n")
+        .filter((l) => l.trim())
+        .map(cells);
+      const head = lines[0]?.map(key) ?? [];
+      const at = fields.map((f) => head.findIndex((h) => h === key(f.label) || h === key(f.name)));
+      const named = at.some((i) => i >= 0);
+      const data = lines
+        .slice(named ? 1 : 0)
+        .filter((l) => l.length > 1 || fields.length === 1)
+        .slice(0, records * 2)
+        .map((l) =>
+          Object.fromEntries(
+            fields.flatMap((f, i) => {
+              const v = l[named ? at[i]! : i];
+              return v === undefined ? [] : [[f.name, v]];
+            }),
+          ),
+        );
+      if (!data.length) return;
+      rows.set(e.name, data);
+      revision++;
+      await publish();
+    };
+    filling.set(
+      e.name,
+      run().catch((error) => onError?.("data", error)),
+    );
+  };
+
+  // ── Widgets: one session each ──
+  const programming = new Map<string, Promise<void>>();
+  const program = (w: Extract<Block, { kind: "widget" }>, app: App) => {
+    const run = async () => {
+      const task = `The app was requested like this:\n${request}\n\nRecord types:\n${app.entities.map(describe).join("\n")}\n\nProgram this part: ${w.title}\n${w.text}`;
+      let current = "";
+      const attempt = async (user: string): Promise<string | undefined> => {
+        const answer = await ask("widget", WIDGET_PROMPT, user);
+        if (/^\W*OK\b/.test(answer) && current) return undefined;
+        const html = code(answer);
+        const problem = syntax(html) ?? (await check?.(html, app));
+        signal?.throwIfAborted();
+        if (problem) return `${html}\n\nThis code does not work: ${problem}`;
+        widgets[w.title] = current = html;
+        await publish();
+        return undefined;
+      };
+      let broken = await attempt(task);
+      for (let i = 0; broken && i < 2; i++)
+        broken = await attempt(`${task}\n\n${broken}\nOutput the whole corrected code.`);
+      for (let i = 0; !broken && i < reviews; i++) {
+        const before: string = current;
+        await attempt(
+          `${task}\n\nThis is the current code:\n${before}\n\nGo through the request and the description point by point and play through what people will do. If something is missing or behaves wrongly, output the whole corrected code. If everything works, output only OK.`,
+        );
+        if (current === before) break;
+      }
+    };
+    programming.set(
+      w.title,
+      run().catch((error) => onError?.("widget", error)),
+    );
+  };
+
+  let described: Record<string, string> = {};
+  /** Starts sessions for parts that are complete, while the rest is still being written. */
+  const launch = (app: App) => {
+    app.entities.forEach((e, i) => {
+      const complete = !isStreaming || i < app.entities.length - 1 || /^page\b/im.test(brief);
+      if (records && complete && !filling.has(e.name)) fill(e);
+    });
+    const now: typeof described = {};
+    const walk = (bs: Block[]) => {
+      for (const b of bs) {
+        if (b.kind === "widget") {
+          now[b.title] = b.text;
+          if (!programming.has(b.title) && (!isStreaming || described[b.title] === b.text))
+            program(b, app);
+        }
+        if ("kids" in b) walk(b.kids);
+      }
+    };
+    app.pages.forEach((p) => walk(p.blocks));
+    described = now;
+  };
+
+  const work = async () => {
+    let text = "";
+    try {
+      for await (const part of llm({ task: "app", system: PROMPT, user: request, signal })) {
+        if (signal?.aborted) break;
+        text += part;
+        const lines = text.slice(0, text.lastIndexOf("\n") + 1);
+        if (lines.length <= brief.length) continue;
+        const loop = findLoop(lines);
+        brief = loop < 0 ? lines : lines.slice(0, loop);
+        await publish();
+        launch(last.app);
+        if (loop >= 0) break;
+      }
+      if (findLoop(`${text}\n`) < 0) brief = text;
+    } catch (error) {
+      // Half an app is better than none.
+      if (!brief) throw error;
+      onError?.("app", error);
+    }
+    signal?.throwIfAborted();
+    isStreaming = false;
+    await publish();
+    launch(last.app);
+    const review = async () => {
+      for (let i = 0; i < reviews; i++) {
+        const before = brief;
+        const patch = await ask(
+          "review",
+          PROMPT,
+          `${request}\n\nThe app for this request already exists:\n${before}\n\nGo through the request point by point. If something is missing or wrong, output only the data and page sections that must be added or changed, each one complete. If nothing is missing, output only OK.`,
+        );
+        const loop = findLoop(`${patch}\n`);
+        brief = merge(before, loop < 0 ? patch : patch.slice(0, loop));
+        if (brief === before) return;
+        await publish();
+        launch(last.app);
+      }
+    };
+    await review().catch((error) => onError?.("review", error));
+    await Promise.all([...filling.values(), ...programming.values()]);
+  };
+  const stopped = new Promise<void>((done) => {
+    if (signal?.aborted) done();
+    else signal?.addEventListener("abort", () => done(), { once: true });
+  });
+  await publish();
+  await Promise.race([
+    work().catch((error) => {
+      if (!signal?.aborted) throw error;
+    }),
+    stopped,
+  ]);
+  return last;
+}

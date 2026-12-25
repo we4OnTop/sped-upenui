@@ -36,20 +36,32 @@ interface Ctx {
   selected: Map<string, string>;
 }
 
-export function compile(source: string | App): string {
+export interface CompileOptions {
+  /** Code for `widget` blocks by title. Without it, a list of the same records takes its place. */
+  widgets?: Record<string, string>;
+  /** Raise it when stored records changed, so that the running app reloads them. */
+  revision?: number;
+}
+
+export function compile(
+  source: string | App,
+  { widgets = {}, revision }: CompileOptions = {},
+): string {
   const app = typeof source === "string" ? parse(source) : source;
   const out: string[] = [];
   const queries: { name: string; entity: string }[] = [];
   const edited = new Set<string>();
   const removable = new Set<string>();
+  // Names count per page, so a page added later leaves the state of the others alone.
   let n = 0;
+  let scope = "";
+  const id = (prefix: string) => `${prefix}${++n}${scope}`;
   const def = (prefix: string, expr: string) => {
-    const name = `${prefix}${++n}`;
+    const name = id(prefix);
     out.push(`${name} = ${expr}`);
     return name;
   };
   const entity = (name: string) => app.entities.find((e) => e.name === name)!;
-  const pageId = (name: string) => `p${app.pages.findIndex((p) => p.name === name)}`;
   const some = (blocks: Block[], test: (b: Block) => boolean): boolean =>
     blocks.some((b) => test(b) || ("kids" in b && some(b.kids, test)));
   const detailPage = (e: string) =>
@@ -64,7 +76,7 @@ export function compile(source: string | App): string {
   const query = (e: string, tool: string, args: string, init: string) => {
     const name = def(
       "q",
-      `Query(${q(tool)}, {entity: ${q(e)}${args ? `, ${args}` : ""}}, ${init})`,
+      `Query(${q(tool)}, {entity: ${q(e)}${revision ? `, revision: ${revision}` : ""}${args ? `, ${args}` : ""}}, ${init})`,
     );
     queries.push({ name, entity: e });
     return name;
@@ -208,10 +220,10 @@ export function compile(source: string | App): string {
     const page = detailPage(e.name);
     if (page && b.kind !== "detail")
       res.push(
-        `Button("Open", Action([@Set($${e.name}__sel, ${row}.id), @Set($page, ${q(pageId(page.name))})]), ${EDIT})`,
+        `Button("Open", Action([@Set($${e.name}__sel, ${row}.id), @Set($page, ${q(page.name)})]), ${EDIT})`,
       );
     b.actions.forEach((a, i) => {
-      const target = `$row${++n}`;
+      const target = id("$row");
       out.push(`${target} = ""`);
       const m = def(
         "m",
@@ -259,7 +271,7 @@ export function compile(source: string | App): string {
     if (b.limit) args.push(`limit: ${b.limit}`);
     const controls: string[] = [];
     if (!b.limit && !b.readonly) {
-      const s = `$search${++n}`;
+      const s = id("$search");
       out.push(`${s} = ""`);
       args.push(`search: ${s}`);
       controls.push(`Input(${q(s.slice(1))}, ${q(`Search ${lower(e)}…`)}, "text", null, ${s})`);
@@ -269,7 +281,7 @@ export function compile(source: string | App): string {
         )
         .slice(0, 2)
         .map((f) => {
-          const v = `$filter${++n}`;
+          const v = id("$filter");
           out.push(`${v} = "*"`);
           controls.push(
             `Select(${q(v.slice(1))}, [SelectItem("*", ${q(`${f.label}: all`)}), ${f.options!.map((o) => `SelectItem(${q(o)}, ${q(label(o))})`).join(", ")}], null, null, ${v})`,
@@ -341,7 +353,7 @@ export function compile(source: string | App): string {
     const { kind, target } = b.action;
     const act =
       kind === "page"
-        ? `@Set($page, ${q(pageId(target))})`
+        ? `@Set($page, ${q(target)})`
         : kind === "new"
           ? openNew(entity(target), ctx)
           : kind === "url" && SAFE_URL.test(target)
@@ -398,8 +410,21 @@ export function compile(source: string | App): string {
         return listing(b, ctx);
       case "button":
         return `Buttons([${button(b, ctx)}])`;
+      case "widget": {
+        const code = widgets[b.title];
+        const soon = `Callout("info", ${q(b.title)}, "The interactive version is on its way.")`;
+        if (code) {
+          // It may show and change any record: its queries tell it about changes, and it reloads all.
+          const data = app.entities.map((e) => query(e.name, "records", "", "[]"));
+          return `Widget(${q(b.title)}, ${q(code)}, [${data.join(", ")}], Action([${refresh(app.entities.map((e) => e.name).join())}]))`;
+        }
+        const e = b.entities[0] && entity(b.entities[0]);
+        return e
+          ? `Stack([${soon}, ${listing({ kind: "table", entity: e.name, fields: [], where: [], readonly: false, actions: e.actions }, ctx)}])`
+          : soon;
+      }
       case "form": {
-        const scope = `form${++n}`;
+        const scope = id("form");
         const controls = formFields(scope, b.fields);
         out.push(`$${scope}__ok = false`);
         const save = def(
@@ -455,6 +480,8 @@ export function compile(source: string | App): string {
 
   // ── Program ──
   const pages = app.pages.map((p) => {
+    n = 0;
+    scope = `_${[...p.name].reduce((h, c) => (Math.imul(h, 31) + c.codePointAt(0)!) >>> 0, 7).toString(36)}`;
     const ctx: Ctx = { selected: new Map() };
     const guarded = new Map<string, Listing>();
     some(
@@ -480,14 +507,15 @@ export function compile(source: string | App): string {
           o !== p && some(o.blocks, (b) => b.kind !== "detail" && "actions" in b && b.entity === e),
       ),
     );
-    return { name: p.name, id: pageId(p.name), body, nav: !guarded.size || !reached };
+    return { name: p.name, body, nav: !guarded.size || !reached };
   });
+  scope = "";
   const popups = dialogs();
   const nav = pages.filter((p) => p.nav);
   const program = [
-    `root = Stack([header, ${[...pages.map((p) => `$page == ${q(p.id)} ? ${p.body} : null`), ...popups].join(", ")}], "column", "l")`,
-    `$page = ${q((nav[0] ?? pages[0])?.id ?? "")}`,
-    `header = Stack([TextContent(${q(app.title)}, "large-heavy")${nav.length > 1 ? `, Buttons([${nav.map((p) => `Button(${q(p.name)}, @Set($page, ${q(p.id)}), $page == ${q(p.id)} ? "primary" : "tertiary", "normal", "small")`).join(", ")}])` : ""}], "row", "l", "center", "start", true)`,
+    `root = Stack([header, ${[...pages.map((p) => `$page == ${q(p.name)} ? ${p.body} : null`), ...popups].join(", ")}], "column", "l")`,
+    `$page = ${q((nav[0] ?? pages[0])?.name ?? "")}`,
+    `header = Stack([TextContent(${q(app.title)}, "large-heavy")${nav.length > 1 ? `, Buttons([${nav.map((p) => `Button(${q(p.name)}, @Set($page, ${q(p.name)}), $page == ${q(p.name)} ? "primary" : "tertiary", "normal", "small")`).join(", ")}])` : ""}], "row", "l", "center", "start", true)`,
     // Two pages may show details of the same record type; its selection is declared once.
     ...new Set(out),
   ];
@@ -505,7 +533,7 @@ export function compile(source: string | App): string {
     return seen;
   };
   return program.join("\n").replace(/\u0001([^\u0002]*)\u0002/g, (_, e: string) => {
-    const hit = affected(e);
+    const hit = new Set(e.split(",").flatMap((x) => [...affected(x)]));
     return queries
       .filter((x) => hit.has(x.entity))
       .map((x) => `@Run(${x.name}), `)

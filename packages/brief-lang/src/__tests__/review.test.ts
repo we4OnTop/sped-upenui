@@ -57,7 +57,7 @@ describe("pages", () => {
       ),
     );
     expect(out.match(/field: "home\|away"/g)).toHaveLength(2);
-    expect(out).toMatch(/@Set\(\$Match_home, q\d+\.id\)/);
+    expect(out).toMatch(/@Set\(\$Match_home, q\w+\.id\)/);
   });
 });
 

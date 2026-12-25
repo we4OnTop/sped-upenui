@@ -112,6 +112,10 @@ export function calculate(formula: string, get: (path: string) => number): numbe
 
 export function createStore(app: App, now = Date.now()) {
   const tables: Record<string, Row[]> = Object.create(null);
+  /** Demo records nobody has edited; only these may be replaced. */
+  const demo = new WeakSet<Row>();
+  const removed = new Set<string>();
+  const written: Record<string, string> = Object.create(null);
   let next = 100;
   const entity = (name: unknown) => {
     const e = app.entities.find((x) => x.name === name);
@@ -160,29 +164,51 @@ export function createStore(app: App, now = Date.now()) {
     return s;
   };
 
-  for (const e of app.entities) {
-    const fill = (i: number, get: (f: Field, k: number) => string): Row => ({
-      id: String(i + 1),
-      ...Object.fromEntries(e.fields.map((f, k) => [f.name, f.formula ? "" : get(f, k)])),
-    });
-    tables[e.name] = e.rows.length
-      ? e.rows.map((r, i) => fill(i, (f, k) => normal(f, r[k])))
-      : Array.from({ length: 8 }, (_, i) => fill(i, (f) => sample(e, f, i, now)));
-  }
-  // `row` lines name linked records by their text; sample links must stay in range.
-  for (const e of app.entities)
-    for (const f of e.fields.filter((x) => x.ref))
-      for (const r of tables[e.name]!) {
-        const others = tables[f.ref!]!;
-        const hit = others.find((o) =>
-          Object.entries(o).some(
-            ([k, v]) => k !== "id" && key(v) !== "" && key(v) === key(r[f.name]!),
-          ),
-        );
-        if (hit) r[f.name] = hit["id"]!;
-        else if (Number(r[f.name]) > others.length)
-          r[f.name] = others.length ? String((Number(r[f.name]) % others.length) + 1) : "";
+  /** A value from a `row` line; what does not fit the field becomes a sample value. */
+  const cell = (e: Entity, f: Field, i: number, v?: string) => {
+    if (f.formula) return "";
+    if (v === undefined) return sample(e, f, i, now);
+    const s = normal(f, v);
+    return v && (!s || (f.type === "enum" && !f.options!.includes(s))) ? sample(e, f, i, now) : s;
+  };
+  /** Take over a new version of the app: records stay, demo records may get better ones. */
+  const adopt = (to: App) => {
+    app = to;
+    for (const e of app.entities) {
+      const old = tables[e.name];
+      const rows = JSON.stringify(e.rows);
+      if (old && (rows === written[e.name] || !e.rows.length)) {
+        for (const r of old)
+          for (const f of e.fields)
+            r[f.name] ??= demo.has(r) ? cell(e, f, Number(r["id"]) - 1) : "";
+        continue;
       }
+      written[e.name] = rows;
+      const kept = (old ?? []).filter((r) => !demo.has(r));
+      const fresh = Array.from({ length: e.rows.length || 8 }, (_, i): Row => ({
+        id: String(i + 1),
+        ...Object.fromEntries(e.fields.map((f, k) => [f.name, cell(e, f, i, e.rows[i]?.[k])])),
+      })).filter(
+        (r) => !kept.some((k) => k["id"] === r["id"]) && !removed.has(`${e.name} ${r["id"]}`),
+      );
+      fresh.forEach((r) => demo.add(r));
+      tables[e.name] = [...kept, ...fresh];
+    }
+    // `row` lines name linked records by their text; sample links must exist.
+    for (const e of app.entities)
+      for (const f of e.fields.filter((x) => x.ref))
+        for (const r of tables[e.name]!.filter((x) => demo.has(x))) {
+          const v = r[f.name]!;
+          const others = tables[f.ref!]!;
+          if (!v || others.some((o) => o["id"] === v)) continue;
+          const hit = others.find((o) =>
+            Object.entries(o).some(([k, x]) => k !== "id" && key(x) !== "" && key(x) === key(v)),
+          );
+          r[f.name] =
+            (hit ?? others[hash(`${e.name}.${f.name}.${r["id"]}`) % others.length])?.["id"] ?? "";
+        }
+  };
+  adopt(app);
 
   const labelOf = (e: Entity, r: Row | undefined, depth = 0): string => {
     if (!r) return "–";
@@ -382,13 +408,43 @@ export function createStore(app: App, now = Date.now()) {
         (f) => f.required && (!row || f.name in clean) && !clean[f.name],
       );
       if (missing) throw new Error(`${missing.label} is required`);
-      if (row) Object.assign(row, clean);
-      else tables[e.name]!.unshift({ id: String(next++), ...clean });
-      return { ok: true };
+      const id = row?.["id"] ?? String(next++);
+      if (row) demo.delete(Object.assign(row, clean));
+      else {
+        const empty = Object.fromEntries(e.fields.map((f) => [f.name, ""]));
+        tables[e.name]!.unshift({ ...empty, ...clean, id });
+      }
+      return { ok: true, id };
     },
     async remove(a) {
       const e = entity(a["entity"]);
       tables[e.name] = tables[e.name]!.filter((r) => r["id"] !== String(a["id"]));
+      removed.add(`${e.name} ${String(a["id"])}`);
+      return { ok: true };
+    },
+    /** Plain records for widgets: numbers, booleans and ids instead of display text. */
+    async records(a) {
+      const e = entity(a["entity"]);
+      return tables[e.name]!.map((r) => {
+        const all = full(e, r);
+        return {
+          id: r["id"],
+          label: labelOf(e, r),
+          ...Object.fromEntries(
+            e.fields.map((f) => {
+              const v = all[f.name] ?? "";
+              return [
+                f.name,
+                v === "" ? null : isNumber(f) ? Number(v) : f.type === "bool" ? v === "true" : v,
+              ];
+            }),
+          ),
+        };
+      });
+    },
+    /** For the host, while the app is being improved: `{ app }` is the next version. */
+    async adopt(a) {
+      adopt(a["app"] as App);
       return { ok: true };
     },
     async aggregate(a) {

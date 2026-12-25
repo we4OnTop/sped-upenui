@@ -38,7 +38,8 @@ export interface Entity {
   name: string;
   label: string;
   fields: Field[];
-  rows: string[][];
+  /** Sample records, one value per field; undefined: the store makes one up. */
+  rows: (string | undefined)[][];
   /** Buttons on every editable listing of this record type. */
   actions: RowAction[];
 }
@@ -87,6 +88,8 @@ export type Block =
   | { kind: "chart"; shape: "bar" | "line" | "area" | "pie" | "hbar"; label: string; agg: Agg }
   | { kind: "form"; title: string; entity?: string; fields: Field[]; submit?: string }
   | { kind: "button"; label: string; action: Action }
+  /** An interactive part that is described here and programmed separately. */
+  | { kind: "widget"; title: string; entities: string[]; text: string }
   | { kind: "steps" | "faq"; items: { title: string; text: string }[] }
   | { kind: "row" | "card" | "tabs" | "tab"; title: string; kids: Block[] };
 
@@ -222,6 +225,11 @@ const list = (s: string) =>
     .split(/[,|]/)
     .map(unquote)
     .filter(Boolean);
+/** One line of comma separated values, quoted where they contain commas. */
+export const cells = (s: string) =>
+  [...s.matchAll(/(?:^|,) ?(?:"((?:[^"]|"")*)"|([^,]*))/g)].map((c) =>
+    (c[1]?.replace(/""/g, '"') ?? c[2] ?? "").trim(),
+  );
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Text -> unique ASCII id. The same words always give the same id, so fields line up across entities. */
@@ -280,7 +288,7 @@ class Names {
 }
 
 const HEADER = /^#*\s*(app|data|page)\b\s*:?\s*(\S.*)$/i;
-function isHeader(text: string, indent: number): boolean {
+export function isHeader(text: string, indent: number): boolean {
   const m = HEADER.exec(text);
   if (!m || /[.!?]$/.test(text)) return false;
   // "page count: number" is a field and "Page speed matters to us" is prose; "  page Books" is a header.
@@ -494,7 +502,7 @@ function parseAction(src: string, names: Names, warn: (m: string) => void): RowA
 
 const LISTING = /^(table|cards|list|grid|board|kanban|details?)$/;
 const KEYWORD =
-  /^(text|heading|note|info|warning|success|error|stat|kpi|metric|chart|table|cards|list|grid|board|kanban|details?|form|button|steps|faq|row|columns|card|section|tabs|tab|divider)\b(?![.!?]|['’])/i;
+  /^(text|heading|note|info|warning|success|error|stat|kpi|metric|chart|table|cards|list|grid|board|kanban|details?|form|button|widget|steps|faq|row|columns|card|section|tabs|tab|divider)\b(?![.!?]|['’])/i;
 const CLAUSE = "(?:where|sort(?:ed)?|order(?:ed)? by|limit|by|read-?only)";
 /** Every listing, dialog and form already has these. */
 const BUILT_IN =
@@ -744,6 +752,31 @@ class PageParser {
           },
         ];
       }
+      case "widget": {
+        const [head, ...tail] = rest.split(/ ?: ?/);
+        const of = /^(.*?) (?:of|for|with) (.+)$/i.exec(head!);
+        const named = (of?.[2] ?? "").split(/ ?(?:,|&|\band\b) ?/).map((x) => this.entity(x));
+        const bound = !!of && named.every(Boolean);
+        const lines = (ls: Line[]): string[] => ls.flatMap((k) => [k.text, ...lines(k.kids)]);
+        const text = [tail.join(": "), ...lines(l.kids)].filter(Boolean).join("\n");
+        const title = unquote(bound ? of[1]! : head!);
+        if (!title) return null;
+        const words = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ")} `;
+        return [
+          {
+            kind: "widget",
+            title,
+            // Not named: the record types its description mentions.
+            entities: (bound
+              ? named.map((e) => e!)
+              : this.app.entities.filter((e) =>
+                  words.includes(` ${e.label.toLowerCase().replace(/s$/, "")}`),
+                )
+            ).map((e) => e.name),
+            text,
+          },
+        ];
+      }
       case "steps":
       case "faq": {
         const items: { title: string; text: string }[] = [];
@@ -987,12 +1020,7 @@ export function parse(src: string): App {
             ].flat(),
           ),
         );
-      else if (row)
-        e.rows.push(
-          [...row[1]!.matchAll(/(?:^|,) ?(?:"((?:[^"]|"")*)"|([^,]*))/g)].map((c) =>
-            (c[1] ?? c[2] ?? "").trim(),
-          ),
-        );
+      else if (row) e.rows.push(cells(row[1]!));
       else {
         const f = parseField(l.text, names);
         if (f && key(f.label) !== "id" && !e.fields.some((x) => x.name === f.name))

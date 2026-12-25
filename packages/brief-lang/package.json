@@ -6,7 +6,8 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./widget": "./src/widget.tsx"
   },
   "scripts": {
     "test": "vitest run",
@@ -14,6 +15,16 @@
   },
   "devDependencies": {
     "@openuidev/lang-core": "workspace:^",
-    "vitest": "^4.0.18"
+    "@types/react": "catalog:",
+    "react": "catalog:",
+    "vitest": "^4.0.18",
+    "zod": "catalog:"
+  },
+  "peerDependencies": {
+    "react": "catalog:",
+    "zod": "catalog:"
+  },
+  "dependencies": {
+    "@openuidev/react-lang": "workspace:^"
   }
 }
