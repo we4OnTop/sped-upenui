@@ -67,10 +67,10 @@ title*
 status: new, paid
 action Pay: status = paid where status = new
 page Home
- stat New = count Order where status = new
+ stat New = count Line where status = new
  page Orders
  table Order
-  action Pay
+ action Undo: status = new where status = paid
  page Order details
  detail Order
   table Line where order = current
@@ -86,6 +86,16 @@ data Line
     "table",
     "detail,table",
     "table",
+  ]);
+});
+
+it("counts the record type that has the condition, and keeps actions with their table", () => {
+  const app = check(
+    "data Car\n plate\ndata Job\n car -> Car\n state: open, done\npage P\n stat Open = count Car where state = open\n table Job\n action Done: state = done",
+  );
+  expect(app.pages[0]!.blocks).toMatchObject([
+    { aggs: [{ entity: "Job" }] },
+    { actions: [{ label: "Done" }] },
   ]);
 });
 

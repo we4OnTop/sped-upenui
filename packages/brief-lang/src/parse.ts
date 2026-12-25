@@ -538,6 +538,15 @@ class PageParser {
         /^[-*•] (?=(stat|chart|table|cards|board|detail|form|button|tab)\b)/,
         "",
       );
+      const above = out[out.length - 1];
+      // A row action written beside its table instead of below it.
+      if (above && "actions" in above && /^action:? .+=/i.test(line)) {
+        const action = parseAction(line.replace(/^action:? /i, ""), this.names, (message) =>
+          this.app.warnings.push({ line: l.n, message }),
+        );
+        if (action) above.actions.push(action);
+        continue;
+      }
       const kw = KEYWORD.exec(line)?.[1]!.toLowerCase();
       // Keywords are lower case; a capitalised one without structure starts a sentence.
       const prose = /^[A-Z][a-z]/.test(line) && !l.kids.length && !/[:=]|->/.test(line);
@@ -1169,7 +1178,19 @@ function resolve(app: App, names: Names) {
     }
     if (!e) return (warn(`unknown data "${a.entity}"`), false);
     // "count Car where Job.status = ready" counts jobs.
-    const other = a.where.map((c) => c.of && !field(e!, c.field) && entity(c.of)).find(Boolean);
+    // So does "count Car where status = ready", if only a linked record type has that choice.
+    const near = (c: Cond) => {
+      const hits = app.entities.filter(
+        (x) =>
+          (x.fields.some((f) => f.ref === e!.name) || e!.fields.some((f) => f.ref === x.name)) &&
+          [c.value].flat().every((v) => field(x, c.field)?.options?.some((o) => key(o) === key(v))),
+      );
+      return hits.length === 1 ? hits[0] : undefined;
+    };
+    const other = a.where
+      .filter((c) => !c.any && !field(e!, c.field))
+      .map((c) => (c.of && entity(c.of)) || near(c))
+      .find(Boolean);
     if (a.fn === "count" && other) e = other;
     a.entity = e.name;
     a.where = conds(e, a.where);
