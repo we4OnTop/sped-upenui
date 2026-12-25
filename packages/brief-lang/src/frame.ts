@@ -20,7 +20,7 @@ const BRIDGE = `(() => {
   const host = parent.parent;
   const post = (m) => host.postMessage(m, "*");
   const call = (name, ...args) => new Promise((ok, no) => { waiting.set(++n, [ok, no]); post({ id: n, call: name, args }); });
-  const fail = (e) => post({ error: String((e && e.message) || e) });
+  const fail = (e) => post({ error: (window.__check ? window.__check + ": " : "") + String((e && e.message) || e) });
   const draw = async (f) => { try { await f(); } catch (e) { fail(e); } };
   addEventListener("error", (e) => fail(e.error || e.message));
   addEventListener("unhandledrejection", (e) => { e.preventDefault(); fail(e.reason); });
@@ -102,6 +102,7 @@ const drag = async (from, to) => {
 ${guardLoops(tests).replace(/<\/script/gi, "<\\/script")}
 ;addEventListener("load", () => setTimeout(async () => {
   const [name, run] = __tests[${n}] || ["", () => {}];
+  window.__check = name;
   try { await __idle(); await Promise.race([run(), wait(6000).then(() => { throw new Error("it takes too long"); })]); }
   catch (e) { parent.parent.postMessage({ error: name + ": " + ((e && e.message) || e) }, "*"); }
   parent.parent.postMessage({ call: "done" }, "*");

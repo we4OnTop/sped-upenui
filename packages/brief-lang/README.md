@@ -233,6 +233,10 @@ the first token; running the checks takes several seconds of the last step.
 - **With this model most of the gain is reached when the interactive parts arrive.** Checking added one
   behaviour in a hundred (only the apps it changed, and those hit by compiler fixes, were tested again).
   Set `reviews: 0` to save its tokens.
+- **Use a stronger model for `widget` and `test` than for the outline.** Two parts written by gpt-oss-20b
+  (theatre, till) were half as long and started at the first attempt, but checks written by Haiku found two
+  real faults in each, for example a refused sale that still lowered the stock. gpt-oss repaired one of the
+  four; its own checks were mostly unusable. The outline is on screen by then, so a slower model costs no waiting.
 - What still fails are mostly gaps between parts: positions the outline has no field for, or a second
   player who is missing in a statistic.
 - **One session writing the whole app as an HTML page** is as good: 97% against 95% on the five apps
