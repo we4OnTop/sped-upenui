@@ -1370,3 +1370,31 @@ function resolve(app: App, names: Names) {
       add(`${e.label} details`, [listing("detail", e), ...linked.map((x) => listing("table", x))]);
   }
 }
+
+/**
+ * Small models sometimes start over or repeat lines forever. Returns where that begins, or -1.
+ * Call it while streaming: stop the request there and parse what came before.
+ */
+export function findLoop(src: string): number {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  const starts: number[] = [];
+  let at = 0;
+  for (const raw of src.split("\n").slice(0, -1)) {
+    const line = raw.trimEnd();
+    if (line.trim()) {
+      // A section that was already written: the model is rewriting its answer.
+      const header = isHeader(line.trim(), line.search(/\S/)) ? squash(line) : "";
+      if (header && seen.has(header)) return at;
+      seen.add(header);
+      lines.push(line);
+      starts.push(at);
+      // The last k lines equal the k lines before them.
+      const n = lines.length;
+      for (let k = 1; k <= 12 && 2 * k <= n; k++)
+        if (lines.slice(n - k).every((l, i) => l === lines[n - 2 * k + i])) return starts[n - k]!;
+    }
+    at += raw.length + 1;
+  }
+  return -1;
+}

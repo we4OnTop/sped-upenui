@@ -1,6 +1,6 @@
 import { createParser } from "@openuidev/lang-core";
 import { describe, expect, it } from "vitest";
-import { compile, createStore, parse } from "../index";
+import { compile, createStore, findLoop, parse } from "../index";
 import { openuiSchema } from "./schema";
 
 const NOW = new Date(2026, 4, 13, 23, 30).getTime();
@@ -259,6 +259,13 @@ page P
       ((await s["list"]!({ entity: "Task", sort })) as Any).rows.map((r: Any) => r.title).join("");
     expect([await order("stock"), await order("status")]).toEqual(["BCA", "ACB"]);
   });
+});
+
+it("finds where a model starts over or repeats itself, and nothing else", () => {
+  const ok = "data A\n  x\npage P\n  card One\n    - Email\n  card Two\n    - Email\n";
+  expect(findLoop(ok)).toBe(-1);
+  expect(findLoop(ok + "data A\n  x\n")).toBe(ok.length);
+  expect(findLoop(ok + "  # a\n  # b\n  # a\n  # b\n")).toBe((ok + "  # a\n  # b\n").length);
 });
 
 it("stays linear on long whitespace", () => {
