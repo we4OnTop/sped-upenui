@@ -220,6 +220,15 @@ it("never shows NaN, and charts plain values", async () => {
     expect(JSON.stringify(await s["aggregate"]!(a))).not.toMatch(/NaN|null/);
 });
 
+it("turns page buttons that change a record into row actions, once", () => {
+  const app = check(
+    "data Invoice\n no\n status: open, paid\n action Void: status = open\npage P\n table Invoice\n button Mark paid -> Invoice.status = paid where status = open\n button Mark paid -> Invoice.status = paid\n button Void -> P",
+  );
+  expect(app.pages[0]!.blocks).toMatchObject([
+    { kind: "table", actions: [{ label: "Void" }, { label: "Mark paid" }] },
+  ]);
+});
+
 describe("silence means default", () => {
   it("lists every record type, opens it with its linked records, and puts its actions on every listing", () => {
     const app = check(`data Car

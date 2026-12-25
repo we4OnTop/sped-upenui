@@ -721,6 +721,16 @@ class PageParser {
         const [lab, ...to] = rest.split(/ ?(?:->|=>) ?/);
         const t = unquote(to.join(" ").replace(/^(go to|goto|page) /i, ""));
         if (!lab) return [];
+        // "button Mark paid -> Invoice.status = paid": belongs to each invoice.
+        const own = this.entity(/^(\w+) ?\. ?\w+ ?= /.exec(bind(t))?.[1] ?? "");
+        const action = own && parseAction(rest, this.names, warn);
+        if (action) {
+          if (!own.actions.some((x) => same(x.label, action.label))) own.actions.push(action);
+          return [];
+        }
+        // "button Return -> Loans" beside the rows that already have a Return button.
+        if (this.app.entities.some((e) => e.actions.some((x) => same(x.label, unquote(lab)))))
+          return [];
         const add = /^(?:new|add|create) (.+)/i.exec(t);
         return [
           {
