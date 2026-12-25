@@ -218,7 +218,7 @@ model sessions used the finished apps with mouse and keyboard without knowing wh
 | Whole outline        |            262 |                  18% |       0.7 s |     0.9 s |
 | Realistic records    |            325 |                      |       1.7 s |     1.3 s |
 | Interactive parts    |          2,880 |                  93% |       3.5 s |     7.1 s |
-| Checked and repaired |          2,170 |            see below |      10.7 s |      17 s |
+| Checked and repaired |          2,170 |                  94% |      10.7 s |      17 s |
 
 Times are measured in a browser with the recorded answers played back at that speed, 0.5 and 0.25 s to
 the first token; running the checks takes several seconds of the last step.
@@ -226,10 +226,15 @@ the first token; running the checks takes several seconds of the last step.
 - All ten interactive parts passed the run check at the first attempt.
 - 220 sample records with 135 links: every value fitted its field and every link named an existing record.
 - **Asking the model to reread its own work did not help**: 93% before and after, for about 2,300 tokens.
-  That is why `build` tests instead. Haiku's checks passed at once in five apps, and in four others only
-  the checks were wrong, which the model recognised. In the seating plan they found what a tester had
-  found too, new tables hidden behind the first one, and one repair took it from five failed checks to none.
-- **One session writing the whole app as an HTML page** is as good: 97% against 94% on the five apps
+  `build` therefore tests instead. In five apps all checks passed at once. In four the model judged that
+  only the checks were wrong and changed nothing. In the seating plan they found what a tester had found
+  too, new tables hidden behind the first one, and one repair took it from five failed checks to none.
+- **With this model most of the gain is reached when the interactive parts arrive.** Checking added one
+  behaviour in a hundred (only the apps it changed, and those hit by compiler fixes, were tested again).
+  Set `reviews: 0` to save its tokens.
+- What still fails are mostly gaps between parts: positions the outline has no field for, or a second
+  player who is missing in a statistic.
+- **One session writing the whole app as an HTML page** is as good: 97% against 95% on the five apps
   tried. It needs 6,600 tokens in one piece (4.3 s at 1,750 tok/s, 14 s at 475) and shows nothing usable before,
   its lists are not the same from app to app, and all of it is generated code.
 
