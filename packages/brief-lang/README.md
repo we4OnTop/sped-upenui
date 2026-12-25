@@ -247,6 +247,52 @@ the first token; running the checks takes several seconds of the last step.
   tried. It needs 6,600 tokens in one piece (4.3 s at 1,750 tok/s, 14 s at 475) and shows nothing usable before,
   its lists are not the same from app to app, and all of it is generated code.
 
+### Decision models (Jev, Clef) beside the language model
+
+A decision model reads a state and answers fixed questions, all in one pass: yes/no, one of several
+options, a score. It writes no text. That makes it fast and unable to break the format, and it also
+means that it cannot invent a field, a label or a rule. Jev is closed, Clef is open. Neither was reachable
+here, so the numbers come from an open model of the same kind, d1 with 2B parameters. Larger ones
+may do better; measure again before relying on them.
+
+| Task                                                                  | Result with d1-2B                                                                                                                                                                             | Use it?                                              |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Does the app need a programmed part (`widget`)?                       | Asked as a choice between two described options, it separated all 46 requests (22 yes, 24 no) at a cut-off of 0.25. As a yes/no question: 15 of 22 found, 10 of 24 false alarms.              | Yes. About 300 input tokens.                         |
+| Is each requirement met by the outline?                               | 290 statements, 62 not met: 25 found, 14 false alarms at 0.5.                                                                                                                                 | No, keep the review by a language model.             |
+| Build a small screen from prepared parts (json-render's Jev composer) | 8 small requests: 6 had every element asked for, but 2 of those 6 also had a field that did not belong and one had the wrong order. A seat plan, which the parts cannot express, was refused. | Yes, where all parts and texts are known in advance. |
+| Write a new app                                                       | Not possible without a language model that first supplies names, fields and rules.                                                                                                            | No.                                                  |
+
+On the first 22 requests the two groups ended at 0.17 and began at 0.30; on 24 new ones, written
+afterwards, at 0.13 and 0.73. gpt-oss-20b left the
+interactive part out of nine of ten outlines (see above), so this question is worth asking: on a yes, have
+a stronger model write the `widget`.
+
+```ts
+const kind = {
+  type: "choice",
+  instructions: "What does the main screen of this app consist of?",
+  criteria: {
+    standard:
+      "Lists, forms, buttons that change a status, totals, charts, boards or pages of text.",
+    custom:
+      "A custom interactive part such as a plan to tap or drag on, a timer, a game, a till with a basket or a live calculator.",
+  },
+}; // state: the request; probabilities.custom >= 0.25 -> needs a widget
+```
+
+**A fixed maximum number of elements.** Finished apps in the tests have 61 to 1,044 components, median 459, and
+all 22 exceed the 32 that json-render's composer allows by default. Deciding per component therefore does not
+scale. What helps, in this order:
+
+1. Decide per section and derive its components in code, as `compile` does. A page here has 2 sections
+   in the median and 12 at most.
+2. Give each page its own budget and decide the pages side by side.
+3. Split questions into several requests (Clef 2 is reported to take 64 per request) and shorten long option lists by a
+   search first. Several hosted models stop at 255 options, and in
+   [AdaMenu](https://arxiv.org/abs/2611.19005) a short searched list was 17 to 34 points better than
+   descending a tree of categories.
+4. Never cut silently: arrange what fits, name what was dropped, and hand the rest to the language model.
+
 ### What did not work
 
 | Idea                                        | Result                                                                                                                         |
@@ -299,6 +345,8 @@ and expect small models to write more than asked.
 
 ## Sources
 
+- Decision models: Jev in json-render (`apps/web/lib/jev/README.md` there), option limits and short
+  lists in AdaMenu, arXiv 2611.19005; answers that change with option order, arXiv 2610.35826.
 - OpenUI benchmark and production failure classes: `docs/content/blog/generative-ui-benchmark.mdx`
   in this repository.
 - Shorter output can cost more reasoning: "Shorter Is Not Cheaper", arXiv 2610.32129.
