@@ -9,6 +9,10 @@ import { createStore } from "./store";
 type Tools = Record<string, (args: Record<string, unknown>) => Promise<unknown>>;
 type Message = { id?: number; call?: string; args?: unknown[]; height?: number; error?: string };
 
+/** The window the widget runs in; see `page`. */
+const inside = (frame: HTMLIFrameElement | null) =>
+  frame?.contentWindow?.length ? frame.contentWindow[0] : undefined;
+
 /** Answers one frame's calls. Returns a function that stops listening. */
 function serve(
   frame: HTMLIFrameElement,
@@ -22,12 +26,12 @@ function serve(
     soon = setTimeout(() => on.write?.(), 30);
   };
   const listen = async (event: MessageEvent) => {
-    if (event.source !== frame.contentWindow) return;
+    if (event.source !== inside(frame)) return;
     const { id, call, args = [], height, error } = (event.data ?? {}) as Message;
     if (typeof height === "number") on.height?.(height);
     if (typeof error === "string") on.error?.(error);
     if (!call) return;
-    const reply = (m: object) => frame.contentWindow?.postMessage({ id, ...m }, "*");
+    const reply = (m: object) => inside(frame)?.postMessage({ id, ...m }, "*");
     try {
       const entity = String(args[0]);
       if (call === "records") reply({ value: await tools["records"]!({ entity }) });
@@ -80,7 +84,7 @@ export const createWidget = (tools: Tools) =>
         [props.title],
       );
       useEffect(() => {
-        frame.current?.contentWindow?.postMessage({ changed: true }, "*");
+        inside(frame.current)?.postMessage({ changed: true }, "*");
       }, [props.data]);
       return (
         <iframe
@@ -95,14 +99,14 @@ export const createWidget = (tools: Tools) =>
   });
 
 const PRESS = `;addEventListener("load", () => setTimeout(async () => {
-  if (!document.body.innerText.trim() && !document.querySelector("canvas,svg,input,button")) return parent.postMessage({ error: "it shows nothing" }, "*");
+  if (!document.body.innerText.trim() && !document.querySelector("canvas,svg,input,button")) return parent.parent.postMessage({ error: "it shows nothing" }, "*");
   for (let i = 0; i < 25; i++) {
     const all = [...document.querySelectorAll("button:not(:disabled)")];
     if (!all.length) break;
     all[(i * 7) % all.length].click();
     await new Promise((r) => setTimeout(r, 20));
   }
-  parent.postMessage({ call: "done" }, "*");
+  parent.parent.postMessage({ call: "done" }, "*");
 }, 300))`;
 
 /** Runs a page out of sight on a copy of the sample data until it reports that it is done. */
@@ -126,10 +130,10 @@ function tryOut(html: string, extra: string, app: App): Promise<string | undefin
     };
     const stop = serve(frame, createStore(app), {
       error: (e) => (problem ??= e),
-      write: () => frame.contentWindow?.postMessage({ changed: true }, "*"),
+      write: () => inside(frame)?.postMessage({ changed: true }, "*"),
     });
     const ended = (e: MessageEvent) => {
-      if (e.source === frame.contentWindow && (e.data?.call === "done" || problem)) finish();
+      if (e.source === inside(frame) && (e.data?.call === "done" || problem)) finish();
     };
     addEventListener("message", ended);
     const timer = setTimeout(() => finish(problem ?? "it hangs"), 15000);

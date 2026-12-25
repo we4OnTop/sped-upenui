@@ -17,14 +17,15 @@ table{border-collapse:collapse;width:100%}td,th{padding:6px 8px;border-bottom:1p
 const BRIDGE = `(() => {
   const waiting = new Map(), watchers = [];
   let n = 0;
-  const post = (m) => parent.postMessage(m, "*");
+  const host = parent.parent;
+  const post = (m) => host.postMessage(m, "*");
   const call = (name, ...args) => new Promise((ok, no) => { waiting.set(++n, [ok, no]); post({ id: n, call: name, args }); });
   const fail = (e) => post({ error: String((e && e.message) || e) });
   const draw = async (f) => { try { await f(); } catch (e) { fail(e); } };
   addEventListener("error", (e) => fail(e.error || e.message));
   addEventListener("unhandledrejection", (e) => { e.preventDefault(); fail(e.reason); });
   addEventListener("message", (e) => {
-    if (e.source !== parent) return;
+    if (e.source !== host) return;
     const { id, value, error, changed } = e.data;
     if (changed) watchers.forEach(draw);
     const w = waiting.get(id);
@@ -99,8 +100,8 @@ ${guardLoops(tests).replace(/<\/script/gi, "<\\/script")}
 ;addEventListener("load", () => setTimeout(async () => {
   const [name, run] = __tests[${n}] || ["", () => {}];
   try { await __idle(); await Promise.race([run(), wait(6000).then(() => { throw new Error("it takes too long"); })]); }
-  catch (e) { parent.postMessage({ error: name + ": " + ((e && e.message) || e) }, "*"); }
-  parent.postMessage({ call: "done" }, "*");
+  catch (e) { parent.parent.postMessage({ error: name + ": " + ((e && e.message) || e) }, "*"); }
+  parent.parent.postMessage({ call: "done" }, "*");
 }, 100))`;
 
 /** `while (a)` becomes `while (__tick(), a)`, and `for (a; b; c)` becomes `for (a; __tick(), b; c)`. */
@@ -122,11 +123,18 @@ export function guardLoops(js: string): string {
   return res + js.slice(at);
 }
 
-export const page = (html: string, extra = "") =>
-  `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}"><style>${STYLE}</style><script>${BRIDGE}${extra}</script></head><body>${
+const policy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${CSP}">`;
+/**
+ * A frame in a frame: a policy cannot keep a page from moving on to another address, and taking records
+ * along in it. The policy of the page around it can.
+ */
+export const page = (html: string, extra = "") => {
+  const inner = `<!doctype html><html><head>${policy}<style>${STYLE}</style><script>${BRIDGE}${extra}</script></head><body>${
     // As a module, so that \`await\` works at the top level.
     html.replace(
       /<script\b[^>]*>([\s\S]*?)<\/script>/gi,
       (_, js: string) => `<script type="module">${guardLoops(js)}</script>`,
     )
   }</body></html>`;
+  return `<!doctype html><html><head>${policy}<style>body{margin:0}iframe{display:block;border:0;width:100%;height:100vh}</style></head><body><iframe sandbox="allow-scripts" srcdoc="${inner.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"></iframe></body></html>`;
+};

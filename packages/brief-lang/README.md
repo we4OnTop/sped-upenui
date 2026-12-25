@@ -31,7 +31,43 @@ const openui = compile(app); // OpenUI Lang for <Renderer response={openui} … 
 const tools = createStore(app); // in-memory demo data; replace with real endpoints of the same shape
 ```
 
-`PROMPT` (about 570 tokens) is the system prompt and the language reference.
+`PROMPT` (about 640 tokens) is the system prompt and the language reference.
+
+## Building in steps
+
+`build` runs the whole pipeline. Every step only adds to the app, so it can be used, or stopped, at
+any moment:
+
+```ts
+import { build } from "@openuidev/brief-lang";
+import { checkWidget, createWidget } from "@openuidev/brief-lang/widget";
+
+await build("A box office for our village theatre: 8 rows of 10 seats, tap to book …", {
+  llm: ({ task, system, user, signal }) => stream(system, user, signal), // your model call
+  check: checkWidget,
+  onUpdate: ({ response, tools, isStreaming }) => render(response, tools, isStreaming),
+  signal, // stop at any time and keep what is there
+});
+// Once: library = openuiLibrary.extend({ components: { add: [createWidget(tools)] } })
+```
+
+| Step | Session                                                   | What people have                                                                |
+| ---- | --------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 1    | main session writes the outline                           | lists, forms, charts and buttons that work, with simple sample data             |
+| 2    | one per record type, in parallel, parents before children | realistic, linked sample records                                                |
+| 3    | one per interactive part, in parallel                     | the seat plan, timer, game or drag board; until then a list stands in its place |
+| 4    | one per interactive part writes checks, failures go back  | fewer mistakes; `reviews` sets the number of rounds                             |
+
+Sessions start as soon as the part they need is complete, while the outline is still being written.
+Records people have changed are never overwritten. New code is shown only if it runs, and later code only
+if it fails fewer checks than the code before it, so more time cannot make the app worse by its own checks.
+
+The outline only describes an interactive part; it never contains its code:
+
+```
+page Box office
+  widget Hall plan of Show, Booking: 8 rows of 10 seats, rows 1 and 2 cost 18 euros, tap to select …
+```
 
 ## The idea
 
@@ -51,13 +87,18 @@ Latency is `time to first token + (reasoning + output) / speed + P(failure) × r
 
 ## Safety
 
-The model never writes code, HTML or queries. Text is always emitted as string
+The outline contains no code, HTML or queries. Text is always emitted as string
 literals, links are limited to `http(s)` and `mailto`, formulas go through a small arithmetic
 evaluator, and unknown names are dropped with a warning. More than 30,000 randomly damaged programs produced
 no exception, no invalid OpenUI and no slow parse. Markdown and image
 fields can load external images; restrict them with a content security policy if that matters.
 Permissions are **not** part of the language: the
 host must enforce who may read or write what.
+
+`widget` parts are generated code. They run in a sandboxed frame without network access, cookies or the
+page around them, and can only list, save and remove records of the app. A widget can therefore still
+change or delete any record the person could. Loops are interrupted after two seconds, because an endless loop
+in a frame would freeze the app as well.
 
 ## Measured results
 
