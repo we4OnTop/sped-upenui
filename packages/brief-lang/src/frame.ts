@@ -58,9 +58,11 @@ const expect = (ok, wrong) => { if (!ok) throw new Error(wrong || "not as expect
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const find = (text) => {
   const shown = (e) => (e.innerText ?? e.textContent).trim() || e.placeholder || "";
-  const all = [...document.body.querySelectorAll("*")].filter((e) => !/^(SCRIPT|STYLE)$/.test(e.tagName) && e.getClientRects().length && shown(e).includes(text));
+  const all = [...document.body.querySelectorAll("*")].filter((e) => !/^(SCRIPT|STYLE)$/.test(e.tagName) && (e.getClientRects().length || e.tagName === "OPTION") && shown(e).includes(text));
+  // Small models also pass selectors.
+  const picked = /^[#.][\\w-]+$/.test(text) && document.querySelector(text);
   // "Open" means the button, not a label or a longer text with that word.
-  const hit = all.find((e) => e.tagName === "BUTTON" && shown(e) === text) || all.find((e) => !all.some((x) => x !== e && e.contains(x)));
+  const hit = picked || all.find((e) => e.tagName === "BUTTON" && shown(e) === text) || all.find((e) => !all.some((x) => x !== e && e.contains(x)));
   if (!hit) throw new Error('nothing shows "' + text + '"');
   return hit;
 };
@@ -76,6 +78,7 @@ const __reach = (e, x, y) => {
   if (top && !e.contains(top) && !top.contains(e)) throw new Error('"' + (e.innerText || e.id || e.tagName).trim().slice(0, 40) + '" is covered by "' + (top.innerText || top.id || top.tagName).trim().slice(0, 40) + '"');
 };
 const click = async (e) => {
+  if (e && e.tagName === "OPTION") return type(e.closest("select"), e.value);
   const [x, y] = __middle(e);
   __reach(e, x, y);
   __point("pointerdown", e, x, y); __point("pointerup", e, x, y); __held = null;

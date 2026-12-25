@@ -142,18 +142,19 @@ does slightly better on them.
 
 ### Own syntax or the provider's JSON mode
 
-Many services can force an answer into a JSON schema. That guarantees brackets, not content. Same 12
-blind requests, gpt-oss-20b, low effort, temperature 0, schema enforced token by token:
+Many services can force an answer into a JSON schema. That guarantees brackets, not content. The same
+blind requests, schema enforced token by token, gpt-oss-20b with low effort (12 requests) and Qwen3-8B
+without thinking (5 of them), temperature 0, loops cut by `findLoop`:
 
-| Output                            |  Valid | Tokens | Tokens the schema had to correct | Checks passed |
-| --------------------------------- | -----: | -----: | -------------------------------: | ------------: |
-| Brief, no enforcement             | 100% ¹ |    373 |                                – |           90% |
-| Brief lines in a small JSON frame |   100% |    305 |                                0 |           91% |
-| Whole app as JSON fields          |   100% |    475 |                      2.7 per app |           67% |
+| Output                            | gpt-oss: checks passed | Tokens | Corrected by the schema | Qwen: checks passed |
+| --------------------------------- | ---------------------: | -----: | ----------------------: | ------------------: |
+| Brief, nothing enforced           |                    91% |    392 |                       – |                 88% |
+| Brief lines in a small JSON frame |                    91% |    300 |                    none |               75% ¹ |
+| Whole app as JSON fields          |                    67% |    475 |             2.7 per app |                 62% |
 
-¹ Nothing makes `parse` fail; what it cannot use is dropped with a warning.
+¹ Two of the five answers started over again and again; the schema allows that, so keep `findLoop`.
 
-Without enforcement four of five JSON answers of this model had mismatched brackets. With it all were
+Without enforcement four of five JSON answers of gpt-oss-20b had mismatched brackets. With it all were
 valid, but the mistake turned into missing content: when the model closed the record types too early,
 the schema only allowed pages to follow. One app ended up with one record type instead of five, and no
 validator noticed.
@@ -168,7 +169,7 @@ validator noticed.
 | Tooling                 | ready-made libraries, tool calls, familiar to every developer  | you maintain a parser and explain the syntax |
 | Speed of enforcement    | fixed keys can be skipped where the service supports it        | nothing to skip                              |
 
-If your service or framework insists on JSON, use the frame. It is part of the package:
+If your service or framework insists on JSON, use the frame, not JSON fields. It is part of the package:
 
 ```ts
 import { fromJson, JSON_PROMPT, JSON_SCHEMA, parse } from "@openuidev/brief-lang";
