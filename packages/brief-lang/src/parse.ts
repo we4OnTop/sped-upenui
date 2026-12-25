@@ -540,9 +540,15 @@ class PageParser {
       );
       const above = out[out.length - 1];
       // A row action written beside its table instead of below it.
-      if (above && "actions" in above && /^action:? .+=/i.test(line)) {
-        const action = parseAction(line.replace(/^action:? /i, ""), this.names, (message) =>
-          this.app.warnings.push({ line: l.n, message }),
+      if (
+        above &&
+        "actions" in above &&
+        /^(action:? .+=|button .+(:|->) ?\w[\w ]* = )/i.test(line)
+      ) {
+        const action = parseAction(
+          line.replace(/^(action|button):? /i, ""),
+          this.names,
+          (message) => this.app.warnings.push({ line: l.n, message }),
         );
         if (action) above.actions.push(action);
         continue;
@@ -1053,7 +1059,7 @@ function resolve(app: App, names: Names) {
         if (/^today$/i.test(path))
           return (used.push({ name: "today", label: "", type: "date", required: false }), "today");
         const [a, b, c] = path.split(/ ?\. ?/) as [string, string?, string?];
-        if (/^(count|sum|avg|min|max)$/.test(a) && entity(b!))
+        if (b && /^(count|sum|avg|min|max)$/.test(a) && entity(b))
           return (
             used.push({
               name: a,

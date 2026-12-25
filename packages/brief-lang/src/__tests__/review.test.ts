@@ -61,6 +61,10 @@ describe("pages", () => {
   });
 });
 
+it("survives a formula that only names a function", () => {
+  check("data A\n count\n x = count * 2");
+});
+
 it("survives lost or wrong indentation", () => {
   const app = check(`data Order
 title*
@@ -91,11 +95,11 @@ data Line
 
 it("counts the record type that has the condition, and keeps actions with their table", () => {
   const app = check(
-    "data Car\n plate\ndata Job\n car -> Car\n state: open, done\npage P\n stat Open = count Car where state = open\n table Job\n action Done: state = done",
+    "data Car\n plate\ndata Job\n car -> Car\n state: open, done\npage P\n stat Open = count Car where state = open\n table Job\n action Done: state = done\n button Redo -> state = open",
   );
   expect(app.pages[0]!.blocks).toMatchObject([
     { aggs: [{ entity: "Job" }] },
-    { actions: [{ label: "Done" }] },
+    { actions: [{ label: "Done" }, { label: "Redo" }] },
   ]);
 });
 
