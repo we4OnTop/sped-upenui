@@ -63,12 +63,17 @@ export const createWidget = (tools: Tools) =>
       const [height, setHeight] = useState(240);
       const trigger = useTriggerAction();
       const reload = useRef(() => {});
+      const soon = useRef<ReturnType<typeof setTimeout>>(undefined);
       reload.current = () => void trigger(props.title, undefined, props.reload);
       useEffect(
         () =>
           serve(frame.current!, tools, {
             height: (h) => setHeight(Math.min(4000, Math.max(80, h))),
-            write: () => reload.current(),
+            // A widget may save many records in a row.
+            write: () => {
+              clearTimeout(soon.current);
+              soon.current = setTimeout(() => reload.current(), 30);
+            },
             error: (message) => console.error(`Widget "${props.title}": ${message}`),
           }),
         [props.title],
@@ -112,7 +117,10 @@ export function checkWidget(html: string, app: App): Promise<string | undefined>
       frame.remove();
       done(p);
     };
-    const stop = serve(frame, createStore(app), { error: (e) => (problem ??= e) });
+    const stop = serve(frame, createStore(app), {
+      error: (e) => (problem ??= e),
+      write: () => frame.contentWindow?.postMessage({ changed: true }, "*"),
+    });
     const ended = (e: MessageEvent) => {
       if (e.source === frame.contentWindow && (e.data?.call === "done" || problem)) finish();
     };
