@@ -70,6 +70,12 @@ describe("validate", () => {
     expect(validate("hello", rules)).toBeUndefined();
   });
 
+  it("accepts a date as a value for required", () => {
+    const rules = [{ type: "required" }];
+    expect(validate(new Date(2026, 0, 31), rules)).toBeUndefined();
+    expect(validate(new Date("nonsense"), rules)).toBe("This field is required");
+  });
+
   it("validates email format", () => {
     const rules = [{ type: "email" }];
     expect(validate("bad-email", rules)).toBe("Please enter a valid email");

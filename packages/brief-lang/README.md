@@ -140,6 +140,42 @@ gpt-oss figures include `findLoop` (see below). gpt-oss-20b (4-bit) stands in fo
 which shares its tokenizer and prompt format; the larger model was not available here. Spellings found in these answers have been added since, so the current parser
 does slightly better on them.
 
+### Own syntax or the provider's JSON mode
+
+Many services can force an answer into a JSON schema. That guarantees brackets, not content. Same 12
+blind requests, gpt-oss-20b, low effort, temperature 0, schema enforced token by token:
+
+| Output                            |  Valid | Tokens | Tokens the schema had to correct | Checks passed |
+| --------------------------------- | -----: | -----: | -------------------------------: | ------------: |
+| Brief, no enforcement             | 100% ¹ |    373 |                                – |           90% |
+| Brief lines in a small JSON frame |   100% |    305 |                                0 |           91% |
+| Whole app as JSON fields          |   100% |    475 |                      2.7 per app |           67% |
+
+¹ Nothing makes `parse` fail; what it cannot use is dropped with a warning.
+
+Without enforcement four of five JSON answers of this model had mismatched brackets. With it all were
+valid, but the mistake turned into missing content: when the model closed the record types too early,
+the schema only allowed pages to follow. One app ended up with one record type instead of five, and no
+validator noticed.
+
+|                         | JSON with a schema                                             | Own syntax                                   |
+| ----------------------- | -------------------------------------------------------------- | -------------------------------------------- |
+| Form errors             | impossible                                                     | possible, but the parser accepts them        |
+| Wrong names, lost parts | not detected                                                   | names detected; lost parts not               |
+| Length                  | about twice                                                    | shortest                                     |
+| First result            | needs a parser for unfinished JSON                             | every finished line counts                   |
+| Providers               | limits differ (size, nesting, recursion, streaming, reasoning) | works with every text model                  |
+| Tooling                 | ready-made libraries, tool calls, familiar to every developer  | you maintain a parser and explain the syntax |
+| Speed of enforcement    | fixed keys can be skipped where the service supports it        | nothing to skip                              |
+
+If your service or framework insists on JSON, use the frame. It is part of the package:
+
+```ts
+import { fromJson, JSON_PROMPT, JSON_SCHEMA, parse } from "@openuidev/brief-lang";
+// system: JSON_PROMPT, response_format: { type: "json_schema", json_schema: { name: "app", strict: true, schema: JSON_SCHEMA } }
+const app = parse(fromJson(textSoFar)); // also while streaming
+```
+
 ### Reasoning against output
 
 gpt-oss-20b, six requests used during development:
@@ -168,6 +204,34 @@ tokens. Provider speeds are published figures that were not verified.
 
 On the fastest service, about three quarters of the remaining time is the wait for the first token. A shorter
 language would not be noticeable there.
+
+### Apps with complex interaction: quality over time
+
+Ten requests that need more than lists (theatre seat plan, week rota with dragging, interval timer, till,
+flash cards, savings calculator, wedding seating, memory game, renovation schedule, drum machine), each
+with ten behaviours to test, all written before the first run. Claude Haiku wrote everything; other
+model sessions used the finished apps with mouse and keyboard without knowing which version they saw.
+
+| Step                 | Tokens per app | Behaviours that work | 1,750 tok/s | 475 tok/s |
+| -------------------- | -------------: | -------------------: | ----------: | --------: |
+| First list           |                |                      |       0.6 s |     0.4 s |
+| Whole outline        |            262 |                  18% |       0.7 s |     0.9 s |
+| Realistic records    |            325 |                      |       1.7 s |     1.3 s |
+| Interactive parts    |          2,880 |                  93% |       3.5 s |     7.1 s |
+| Checked and repaired |          2,170 |            see below |      10.7 s |      17 s |
+
+Times are measured in a browser with the recorded answers played back at that speed, 0.5 and 0.25 s to
+the first token; running the checks takes several seconds of the last step.
+
+- All ten interactive parts passed the run check at the first attempt.
+- 220 sample records with 135 links: every value fitted its field and every link named an existing record.
+- **Asking the model to reread its own work did not help**: 93% before and after, for about 2,300 tokens.
+  That is why `build` tests instead. Haiku's checks passed at once in five apps, and in four others only
+  the checks were wrong, which the model recognised. In the seating plan they found what a tester had
+  found too, new tables hidden behind the first one, and one repair took it from five failed checks to none.
+- **One session writing the whole app as an HTML page** is as good: 97% against 94% on the five apps
+  tried. It needs 6,600 tokens in one piece (4.3 s at 1,750 tok/s, 14 s at 475) and shows nothing usable before,
+  its lists are not the same from app to app, and all of it is generated code.
 
 ### What did not work
 
@@ -213,7 +277,9 @@ and expect small models to write more than asked.
 - `createStore` keeps data in memory. Sign-in, permissions, payments, e-mail, file upload and
   scheduled jobs belong to the host.
 - Design is uniform. The language chooses content and structure, not colours or exact layout.
-- Unusual interfaces (editors, maps, games) do not fit; use OpenUI Lang for those.
+- Rules inside an interactive part do not reach the standard forms: a seat plan may refuse a guest at a
+  full table while the guest form accepts them. Such rules belong in the host's `save`.
+- The checks of `build` do not hear sound and do not judge looks.
 - Nested lists of records inside a form (an order with its lines on one screen) are edited on the
   details page.
 
