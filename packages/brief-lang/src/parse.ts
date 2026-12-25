@@ -382,7 +382,7 @@ const OPS: Record<string, Cond["op"]> = {
   after: ">",
 };
 const COND =
-  /^\(?(\w[\w. ]*?) ?(>=|<=|!=|<>|==?|>|<|\b(?:is not|is|contains|not in|in|before|after)\b) ?(.+?)\)?$/i;
+  /^\(?(\w[\w. ]*?(?: [-+*/] \w[\w. ]*?)*) ?(>=|<=|!=|<>|==?|>|<|\b(?:is not|is|contains|not in|in|before|after)\b) ?(.+?)\)?$/i;
 
 function parseConds(s: string, warn: (m: string) => void): Cond[] {
   // Commas separate conditions, except inside a list of values.
@@ -414,7 +414,7 @@ function parseConds(s: string, warn: (m: string) => void): Cond[] {
 function parseCond(c: string, warn: (m: string) => void): Cond[] {
   if (!c) return [];
   const m = COND.exec(c);
-  const tail = (s: string) => s.split(".").pop()!.trim();
+  const tail = (s: string) => (/ [-+*/] /.test(s) ? s : s.split(".").pop()!).trim();
   if (!m) {
     const day = /^(\w[\w. ]*?) ((?:today|tomorrow|yesterday|this (?:week|month|year))\b.*)$/i.exec(
       c,
@@ -679,7 +679,9 @@ class PageParser {
         const shape = /^(bar|line|area|pie|donut|hbar|column)\b(?: chart)? ?:? ?/i.exec(rest);
         const body = rest.slice(shape?.[0].length ?? 0);
         const eq = /^([^=]*?) ?[:=] ?((?:count|sum|avg|average|mean|min|max)\b.*)$/i.exec(body);
-        const src = bind(eq ? eq[2]! : body);
+        // "Weight over time = Body.weight by date" shows the values themselves.
+        const plain = eq ? null : /^(.*?) ?= ?(\w[\w ]*\.\w.* by .+)$/.exec(body);
+        const src = bind(eq ? eq[2]! : plain ? `avg ${plain[2]!}` : body);
         const by = / (?:by|per|over) (\w+(?:\.\w+)?)/i.exec(src);
         const agg = parseAggs(src.replace(by?.[0] ?? "\0", ""), warn).aggs[0];
         if (!agg)
@@ -692,7 +694,7 @@ class PageParser {
           {
             kind: "chart",
             shape: (s === "donut" ? "pie" : s === "column" ? "bar" : s) as "bar",
-            label: unquote(eq?.[1] ?? "") || this.aggLabel(agg, body),
+            label: unquote((eq ?? plain)?.[1] ?? "") || this.aggLabel(agg, body),
             agg,
           },
         ];
@@ -1011,7 +1013,7 @@ function resolve(app: App, names: Names) {
       by((f) => same(f.name, n) || same(f.label, n)) ??
       by((f) => !!f.ref && same(f.ref, n)) ??
       // "phone" for "phone number": accepted when only one field fits.
-      (near.length === 1 && key(n).length > 2 ? near[0] : undefined)
+      (near.length === 1 && key(n).length > 2 && !/ [-+*/] /.test(n) ? near[0] : undefined)
     );
   };
   const numeric = (f?: Field) => !!f && ["number", "money", "percent"].includes(f.type);
@@ -1214,8 +1216,11 @@ function resolve(app: App, names: Names) {
           : undefined);
       if (!f) warn(`${e.label} has no field "${a[k]}"`);
       // Adding up a field that has no type yet settles its type.
-      else if (k === "field" && f.type === "text" && (a.fn === "sum" || a.fn === "avg"))
-        f.type = "number";
+      else if (k === "field" && f.type === "text" && a.fn !== "count") f.type = "number";
+      else if (k === "field" && a.fn !== "count" && f.type !== "date" && !numeric(f)) {
+        warn(`cannot take the ${a.fn} of ${e.label}.${f.label}; counting instead`);
+        a.fn = "count";
+      }
       a[k] = f?.name;
     }
     if (a.fn !== "count" && !a.field) a.fn = "count";

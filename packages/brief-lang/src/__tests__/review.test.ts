@@ -193,6 +193,33 @@ it("gives numbers the right unit", () => {
   );
 });
 
+it("accepts arithmetic on the left of a condition", async () => {
+  const app = check(
+    "data Plant\n name\n last watered: date\n interval days: number\n row Fern, 2026-05-01, 5\n row Moss, 2026-05-12, 5\npage P\n table Plant where last watered + interval days <= today",
+  );
+  expect(app.warnings).toEqual([]);
+  const { rows } = (await createStore(app, NOW)["list"]!({
+    entity: "Plant",
+    where: (app.pages[0]!.blocks[0] as Any).where,
+  })) as Any;
+  expect(rows.map((r: Any) => r.name)).toEqual(["Fern"]);
+});
+
+it("never shows NaN, and charts plain values", async () => {
+  const app = parse(
+    "data Lift\n name\n weight: numb\n date: date\n mail: email\npage P\n stat Best = max Lift.weight\n stat Odd = sum Lift.mail\n chart line Weight over time = Lift.weight by date",
+  );
+  const [best, odd, chart] = app.pages[0]!.blocks as Any[];
+  expect(chart).toMatchObject({
+    kind: "chart",
+    label: "Weight over time",
+    agg: { fn: "avg", field: "weight", by: "date" },
+  });
+  const s = createStore(app, NOW);
+  for (const a of [best.aggs[0], odd.aggs[0], chart.agg])
+    expect(JSON.stringify(await s["aggregate"]!(a))).not.toMatch(/NaN|null/);
+});
+
 describe("silence means default", () => {
   it("lists every record type, opens it with its linked records, and puts its actions on every listing", () => {
     const app = check(`data Car
