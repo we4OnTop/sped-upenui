@@ -80,7 +80,9 @@ Claude Haiku, 12 blind requests:
 ² 3 of 6 left declared parts unused, one of them a whole form.
 
 The model ran as an agent that wrote its 12 answers in one session, so any hidden thinking is not
-counted. gpt-oss-20b was less stable with JSON: four of five answers had mismatched brackets.
+counted. gpt-oss-20b was less stable with JSON: four of five answers had mismatched brackets. Writing OpenUI
+Lang directly it needed about 1,240 tokens (two requests), and both answers had errors: wrong
+arguments in one, and in the other an undefined query that its table and numbers depended on.
 
 ### Different models
 
