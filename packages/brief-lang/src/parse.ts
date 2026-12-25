@@ -1381,22 +1381,46 @@ function resolve(app: App, names: Names) {
  */
 export function findLoop(src: string): number {
   const seen = new Set<string>();
+  let section = new Set<string>();
+  let depth = -1;
   const lines: string[] = [];
   const starts: number[] = [];
+  /** The last `times` groups of k lines are equal. */
+  const periodic = (k: number, times: number, same: (a: string, b: string) => boolean) => {
+    const n = lines.length;
+    if (k * times > n) return false;
+    for (let i = n - 1; i >= n - k * (times - 1); i--)
+      if (!same(lines[i]!, lines[i - k]!)) return false;
+    return true;
+  };
+  const counted = (a: string, b: string) => a.replace(/\d+/g, "#") === b.replace(/\d+/g, "#");
   let at = 0;
   for (const raw of src.split("\n").slice(0, -1)) {
     const line = raw.trimEnd();
     if (line.trim()) {
-      // A section that was already written: the model is rewriting its answer.
-      const header = isHeader(line.trim(), line.search(/\S/)) ? squash(line) : "";
-      if (header && seen.has(header)) return at;
-      seen.add(header);
+      const indent = line.search(/\S/);
+      if (isHeader(line.trim(), indent)) {
+        // A section that was already written: the model is rewriting its answer.
+        if (seen.has(squash(line))) return at;
+        seen.add(squash(line));
+        section = new Set();
+        depth = -1;
+      } else {
+        if (depth < 0) depth = indent;
+        // The same block twice in one section, except buttons and copy.
+        const block =
+          indent === depth && /^\s*(action|form|table|stat|chart|board|cards|detail)\b/.test(line);
+        if (block && section.has(line)) return at;
+        section.add(line);
+      }
       lines.push(line);
       starts.push(at);
-      // The last k lines equal the k lines before them.
       const n = lines.length;
-      for (let k = 1; k <= 12 && 2 * k <= n; k++)
-        if (lines.slice(n - k).every((l, i) => l === lines[n - 2 * k + i])) return starts[n - k]!;
+      for (let k = 1; k <= 12; k++) {
+        if (periodic(k, 2, (a, b) => a === b)) return starts[n - k]!;
+        // "page Copy 2", "page Copy 3", "page Copy 4"
+        if (/\d/.test(lines.slice(-k).join()) && periodic(k, 4, counted)) return starts[n - 3 * k]!;
+      }
     }
     at += raw.length + 1;
   }

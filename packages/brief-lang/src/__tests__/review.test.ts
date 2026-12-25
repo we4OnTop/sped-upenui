@@ -276,6 +276,11 @@ it("finds where a model starts over or repeats itself, and nothing else", () => 
   const ok = "data A\n  x\npage P\n  card One\n    - Email\n  card Two\n    - Email\n";
   expect(findLoop(ok)).toBe(-1);
   expect(findLoop(ok + "data A\n  x\n")).toBe(ok.length);
+  expect(findLoop(ok + "  form A\n  form B\n  form A\n")).toBe(
+    (ok + "  form A\n  form B\n").length,
+  );
+  const copies = [1, 2, 3, 4].map((i) => `page Copy${i}\n  box\n`);
+  expect(findLoop(ok + copies.join(""))).toBe((ok + copies[0]!).length);
   expect(findLoop(ok + "  # a\n  # b\n  # a\n  # b\n")).toBe((ok + "  # a\n  # b\n").length);
 });
 
