@@ -209,11 +209,13 @@ export async function build(request: string, options: BuildOptions): Promise<Upd
   };
 
   // ── Widgets: one session each ──
-  const programming = new Map<string, Promise<void>>();
+  const programming = new Map<string, { text: string; done: Promise<void> }>();
   const program = (w: Extract<Block, { kind: "widget" }>, app: App) => {
+    const earlier = programming.get(w.title)?.done;
     const run = async () => {
+      await earlier;
       const task = `The app was requested like this:\n${request}\n\nRecord types:\n${app.entities.map(describe).join("\n")}\n\nProgram this part: ${w.title}\n${w.text}`;
-      let current = "";
+      let current = widgets[w.title] ?? "";
       const attempt = async (user: string): Promise<string | undefined> => {
         const answer = await ask("widget", WIDGET_PROMPT, user);
         if (/^\W*OK\b/.test(answer) && current) return undefined;
@@ -225,7 +227,8 @@ export async function build(request: string, options: BuildOptions): Promise<Upd
         await publish();
         return undefined;
       };
-      let broken = await attempt(task);
+      // The review may have changed what an existing widget has to do.
+      let broken = current ? undefined : await attempt(task);
       for (let i = 0; broken && i < 2; i++)
         broken = await attempt(`${task}\n\n${broken}\nOutput the whole corrected code.`);
       for (let i = 0; !broken && i < reviews; i++) {
@@ -236,10 +239,10 @@ export async function build(request: string, options: BuildOptions): Promise<Upd
         if (current === before) break;
       }
     };
-    programming.set(
-      w.title,
-      run().catch((error) => onError?.("widget", error)),
-    );
+    programming.set(w.title, {
+      text: w.text,
+      done: run().catch((error) => onError?.("widget", error)),
+    });
   };
 
   let described: Record<string, string> = {};
@@ -254,7 +257,10 @@ export async function build(request: string, options: BuildOptions): Promise<Upd
       for (const b of bs) {
         if (b.kind === "widget") {
           now[b.title] = b.text;
-          if (!programming.has(b.title) && (!isStreaming || described[b.title] === b.text))
+          if (
+            programming.get(b.title)?.text !== b.text &&
+            (!isStreaming || described[b.title] === b.text)
+          )
             program(b, app);
         }
         if ("kids" in b) walk(b.kids);
@@ -304,7 +310,7 @@ export async function build(request: string, options: BuildOptions): Promise<Upd
       }
     };
     await review().catch((error) => onError?.("review", error));
-    await Promise.all([...filling.values(), ...programming.values()]);
+    await Promise.all([...filling.values(), ...[...programming.values()].map((p) => p.done)]);
   };
   const stopped = new Promise<void>((done) => {
     if (signal?.aborted) done();

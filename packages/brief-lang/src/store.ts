@@ -201,15 +201,15 @@ export function createStore(app: App, now = Date.now()) {
           const v = r[f.name]!;
           const others = tables[f.ref!]!;
           if (!v || others.some((o) => o["id"] === v)) continue;
-          const hit = others.find((o) =>
-            Object.entries(o).some(([k, x]) => k !== "id" && key(x) !== "" && key(x) === key(v)),
+          const hit = others.find(
+            (o) =>
+              key(labelOf(entity(f.ref), o)) === key(v) ||
+              Object.entries(o).some(([k, x]) => k !== "id" && key(x) !== "" && key(x) === key(v)),
           );
           r[f.name] =
             (hit ?? others[hash(`${e.name}.${f.name}.${r["id"]}`) % others.length])?.["id"] ?? "";
         }
   };
-  adopt(app);
-
   const labelOf = (e: Entity, r: Row | undefined, depth = 0): string => {
     if (!r) return "–";
     const f =
@@ -355,6 +355,8 @@ export function createStore(app: App, now = Date.now()) {
       ]),
     ),
   });
+
+  adopt(app);
 
   // The renderer awaits these; async keeps the shape of a real backend.
   const tools: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {

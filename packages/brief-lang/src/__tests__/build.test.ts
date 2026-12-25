@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { build, merge, parse, type Call, type Update } from "../index";
+import { build, createStore, merge, parse, type Call, type Update } from "../index";
 
 const APP = `app Hall
 data Show
@@ -113,6 +113,24 @@ describe("build", () => {
     expect(new Set(errors)).toEqual(new Set(["data", "widget", "review"]));
   });
 
+  it("programs a widget again when the review changes its description", async () => {
+    const calls: Call[] = [];
+    const done = await build("x", {
+      records: 0,
+      llm: model((c) => {
+        if (c.task === "app") return APP;
+        if (c.task === "review")
+          return "page Plan\n  widget Hall plan of Booking: now with prices\n  stat Booked = count Booking where status = booked";
+        return c.user.includes("current code")
+          ? c.user.includes("prices")
+            ? "<b>2</b><script>1</script>"
+            : "OK"
+          : CODE;
+      }, calls),
+    });
+    expect(done.widgets["Hall plan"]).toContain("<b>2</b>");
+  });
+
   it("repairs a widget that does not run, and never shows a broken one", async () => {
     let n = 0;
     const answers = ["<p><script>if (</script>", CODE, CODE];
@@ -124,6 +142,17 @@ describe("build", () => {
     });
     expect([n, Object.keys(done.widgets)]).toEqual([3, ["Hall plan"]]);
   });
+});
+
+it("links records by the name they are shown with", async () => {
+  const app = parse(
+    "data Player\n  name\ndata Game\n  player -> Player\ndata Result\n  game -> Game\n  note",
+  );
+  app.entities[0]!.rows = [["Ann"], ["Bo"]];
+  app.entities[1]!.rows = [["Bo"], ["Ann"]];
+  app.entities[2]!.rows = [["Ann", "x"]];
+  const result = await createStore(app)["records"]!({ entity: "Result" });
+  expect(result).toMatchObject([{ game: "2" }]);
 });
 
 describe("merge", () => {
