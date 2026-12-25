@@ -348,6 +348,19 @@ export function compile(
     );
   };
 
+  /** What a filtered list shows: "Game: Easy, Solo", "Job: Finish < today". */
+  const heading = (e: Entity, cs: Cond[]) => {
+    const say = (c: Cond): string => {
+      if (c.any) return c.any.map((g) => g.map(say).join(" + ")).join(" / ");
+      const f = e.fields.find((x) => x.name === c.field);
+      const v = [c.value].flat().map((x) => (f?.type === "enum" ? label(String(x)) : String(x)));
+      return c.op === "==" && f?.type !== "bool" && !(f && isNumber(f))
+        ? v.join(" / ")
+        : `${f?.label ?? c.field} ${{ "==": "=", "!=": "≠", ">=": "≥", "<=": "≤" }[c.op as string] ?? c.op} ${v.join(" / ")}`;
+    };
+    return `${e.label}: ${cs.map(say).join(", ")}`;
+  };
+
   // ── Blocks ──
   const button = (b: Extract<Block, { kind: "button" }>, ctx: Ctx) => {
     const { kind, target } = b.action;
@@ -449,21 +462,29 @@ export function compile(
         return `Stack([${b.kids.map((k) => block(k, ctx)).join(", ")}], "row", "m", "stretch", "start", true)`;
       case "card":
         // Plain content gets a visible surface; records and charts bring their own.
-        return `Card([${[...(b.title ? [`CardHeader(${q(b.title)})`] : []), ...layout(b.kids, ctx)].join(", ")}]${some(b.kids, (k) => !["text", "button", "note", "stat"].includes(k.kind)) ? "" : `, "sunk"`})`;
+        return `Card([${[...(b.title ? [`CardHeader(${q(b.title)})`] : []), ...layout(b.kids, ctx, !!b.title)].join(", ")}]${some(b.kids, (k) => !["text", "button", "note", "stat"].includes(k.kind)) ? "" : `, "sunk"`})`;
       case "tabs":
-        return `Tabs([${b.kids.map((k, i) => `TabItem("tab${i}", ${q(("title" in k && k.title) || `Tab ${i + 1}`)}, [${layout("kids" in k ? k.kids : [k], ctx).join(", ")}])`).join(", ")}])`;
+        return `Tabs([${b.kids.map((k, i) => `TabItem("tab${i}", ${q(("title" in k && k.title) || `Tab ${i + 1}`)}, [${layout("kids" in k ? k.kids : [k], ctx, "title" in k && !!k.title).join(", ")}])`).join(", ")}])`;
       case "tab":
         return `Stack([${layout(b.kids, ctx).join(", ")}])`;
     }
   };
   /** Neighbouring stats, charts, cards and buttons share a row, so the model never writes layout. */
-  const layout = (blocks: Block[], ctx: Ctx): string[] => {
+  const layout = (blocks: Block[], ctx: Ctx, titled = false): string[] => {
     const res: string[] = [];
     for (let i = 0; i < blocks.length;) {
       const kind = blocks[i]!.kind;
       let j = i + 1;
       if (["stat", "chart", "card", "button"].includes(kind)) while (blocks[j]?.kind === kind) j++;
       const group = blocks.slice(i, j);
+      const b = blocks[i]!;
+      if (
+        (b.kind === "table" || b.kind === "cards" || b.kind === "board") &&
+        b.where.length &&
+        blocks[i - 1]?.kind !== "text" &&
+        !(titled && blocks.length === 1)
+      )
+        res.push(`TextContent(${q(heading(entity(b.entity), b.where))}, "small-heavy")`);
       if (kind === "button")
         res.push(
           `Buttons([${group.map((b) => button(b as Extract<Block, { kind: "button" }>, ctx)).join(", ")}])`,

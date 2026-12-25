@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { build, createStore, merge, parse, type Call, type Update } from "../index";
+import { build, compile, createStore, merge, parse, type Call, type Update } from "../index";
 
 const APP = `app Hall
 data Show
@@ -165,4 +165,18 @@ describe("merge", () => {
     expect(app.entities.map((e) => e.name)).toEqual(["Show", "Booking"]);
     expect(app.entities[0]!.fields.map((f) => f.name)).toEqual(["title", "date", "price"]);
   });
+});
+
+it("adds a field called days to a date, and says what a filtered list shows", async () => {
+  const app = parse(
+    "data Job\n  name\n  start: date\n  days: number\n  finish = start + days\n  row A, 2026-01-30, 3\npage P\n  stat Last = max Job.finish\n  table Job where finish < 2026-02-03",
+  );
+  const result = await createStore(app)["aggregate"]!({
+    entity: "Job",
+    fn: "max",
+    field: "finish",
+    where: [],
+  });
+  expect(result).toMatchObject({ text: "2026-02-02" });
+  expect(compile(app)).toContain('"Job: Finish < 2026-02-03"');
 });

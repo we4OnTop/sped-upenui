@@ -1095,7 +1095,8 @@ function resolve(app: App, names: Names) {
             : all;
         },
       );
-    const unit = /^(.+?) (day|week|month|year)s?$/i.exec(bound);
+    // After an operator ("start + days") the word is a field, not the unit.
+    const unit = /^(.*[\p{L}\p{N}_)]) (day|week|month|year)s?$/iu.exec(bound);
     const used: Field[] = [];
     let ok = true;
     const text = (unit?.[1] ?? bound)
