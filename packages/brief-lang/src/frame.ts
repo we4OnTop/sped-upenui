@@ -30,6 +30,8 @@ const BRIDGE = `(() => {
     const w = waiting.get(id);
     if (w) { waiting.delete(id); error ? w[1](new Error(error)) : w[0](value); }
   });
+  // Resolves when no call has been under way for a moment.
+  window.__idle = async () => { for (let calm = 0; calm < 3; calm = waiting.size ? 0 : calm + 1) await new Promise((r) => setTimeout(r, 30)); };
   let since = 0;
   // Called by every loop: one that keeps the page busy is stopped, because it would freeze the app too.
   window.__tick = () => {
@@ -69,28 +71,28 @@ const click = async (e) => {
   const [x, y] = __middle(e);
   __point("pointerdown", e, x, y); __point("pointerup", e, x, y); __held = null;
   e.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y }));
-  await wait(120);
+  await __idle();
 };
 const type = async (e, value) => {
   __middle(e); e.focus();
   if (e.type === "checkbox" || e.type === "radio") { if (e.checked !== (String(value) === "true")) e.click(); }
   else { e.value = value; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); }
-  await wait(120);
+  await __idle();
 };
 const drag = async (from, to) => {
   const [a, b] = __middle(from), [c, d] = __middle(to);
   __point("pointerdown", from, a, b);
   for (let i = 1; i <= 8; i++) { const x = a + ((c - a) * i) / 8, y = b + ((d - b) * i) / 8; __point("pointermove", document.elementFromPoint(x, y) || to, x, y); await wait(10); }
   __point("pointerup", document.elementFromPoint(c, d) || to, c, d); __held = null;
-  await wait(120);
+  await __idle();
 };
 ${guardLoops(tests).replace(/<\/script/gi, "<\\/script")}
 ;addEventListener("load", () => setTimeout(async () => {
   const [name, run] = __tests[${n}] || ["", () => {}];
-  try { await Promise.race([run(), wait(5000).then(() => { throw new Error("it takes too long"); })]); }
+  try { await __idle(); await Promise.race([run(), wait(6000).then(() => { throw new Error("it takes too long"); })]); }
   catch (e) { parent.postMessage({ error: name + ": " + ((e && e.message) || e) }, "*"); }
   parent.postMessage({ call: "done" }, "*");
-}, 300))`;
+}, 100))`;
 
 /** `while (a)` becomes `while (__tick(), a)`, and `for (a; b; c)` becomes `for (a; __tick(), b; c)`. */
 export function guardLoops(js: string): string {

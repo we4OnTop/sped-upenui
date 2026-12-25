@@ -240,11 +240,30 @@ export async function build(request: string, options: BuildOptions): Promise<Upd
         broken = await attempt(`${task}\n\n${broken}\nOutput the whole corrected code.`);
       if (broken || !check || !reviews) return;
       // Rereading its own code told a model nothing. Failed checks do, and they show whether a change helps.
+      // The checks have to know the records they will meet.
+      await Promise.all(filling.values());
+      // A newer description makes this code obsolete.
+      if (programming.get(w.title)?.text !== w.text) return;
+      const filled = last.app;
+      const store = createStore(filled);
+      const sample = await Promise.all(
+        app.entities.map(async (e) => {
+          const all = (await store["records"]!({ entity: e.name })) as object[];
+          return `${e.name}, ${all.length} records, the first ones:\n${all
+            .slice(0, 4)
+            .map((x) => JSON.stringify(x))
+            .join("\n")}`;
+        }),
+      );
       const tests = (
-        await ask("test", TEST_PROMPT, `${task}\n\nThis is its code:\n${current}`)
+        await ask(
+          "test",
+          TEST_PROMPT,
+          `${task}\n\nThis is its code:\n${current}\n\nEvery check starts with these sample records:\n${sample.join("\n")}`,
+        )
       ).replace(/^\s*```.*$/gm, "");
       if (compiles(tests)) return;
-      let failed = await check(current, app, tests);
+      let failed = await check(current, filled, tests);
       for (let i = 0; failed && i < reviews; i++) {
         const html = code(
           await ask(
@@ -254,7 +273,7 @@ export async function build(request: string, options: BuildOptions): Promise<Upd
           ),
         );
         if (syntax(html)) continue;
-        const left = await check(html, app, tests);
+        const left = await check(html, filled, tests);
         signal?.throwIfAborted();
         if ((left?.split("\n").length ?? 0) >= failed.split("\n").length) continue;
         failed = left;

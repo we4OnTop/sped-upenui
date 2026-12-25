@@ -95,7 +95,7 @@ expect(condition, "what is wrong")
 Rules:
 - One check for each thing the request or the description wants from this part, at most 10, the hardest ones included: rules, limits, messages, saved results. Leave out what other pages of the app do.
 - Expect what the request says, not what the code does: the checks are there to find where the code is wrong. Use the code only to find elements.
-- Look at what a person sees or at saved records, never at variables. Read the sample records first instead of assuming them, and create what you need.
+- Look at what a person sees or at saved records, never at variables. The page never starts empty: use the sample records given, compare counts before and after, and give what you create a name that no sample has.
 - A check must end within 4 seconds.`;
 
 /** For the sessions that write sample records. */

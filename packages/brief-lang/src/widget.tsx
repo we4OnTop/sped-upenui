@@ -15,6 +15,12 @@ function serve(
   tools: Tools,
   on: { height?: (h: number) => void; error?: (message: string) => void; write?: () => void },
 ) {
+  // A widget may save many records in a row.
+  let soon: ReturnType<typeof setTimeout>;
+  const written = () => {
+    clearTimeout(soon);
+    soon = setTimeout(() => on.write?.(), 30);
+  };
   const listen = async (event: MessageEvent) => {
     if (event.source !== frame.contentWindow) return;
     const { id, call, args = [], height, error } = (event.data ?? {}) as Message;
@@ -29,11 +35,11 @@ function serve(
         const { id: row = "", ...values } = (args[1] ?? {}) as Record<string, unknown>;
         const res = (await tools["save"]!({ entity, id: row ?? "", values })) as { id: string };
         reply({ value: res.id });
-        on.write?.();
+        written();
       } else if (call === "remove") {
         await tools["remove"]!({ entity, id: args[1] });
         reply({});
-        on.write?.();
+        written();
       }
     } catch (e) {
       reply({ error: e instanceof Error ? e.message : String(e) });
@@ -63,17 +69,12 @@ export const createWidget = (tools: Tools) =>
       const [height, setHeight] = useState(240);
       const trigger = useTriggerAction();
       const reload = useRef(() => {});
-      const soon = useRef<ReturnType<typeof setTimeout>>(undefined);
       reload.current = () => void trigger(props.title, undefined, props.reload);
       useEffect(
         () =>
           serve(frame.current!, tools, {
             height: (h) => setHeight(Math.min(4000, Math.max(80, h))),
-            // A widget may save many records in a row.
-            write: () => {
-              clearTimeout(soon.current);
-              soon.current = setTimeout(() => reload.current(), 30);
-            },
+            write: () => reload.current(),
             error: (message) => console.error(`Widget "${props.title}": ${message}`),
           }),
         [props.title],
@@ -129,7 +130,7 @@ function tryOut(html: string, extra: string, app: App): Promise<string | undefin
       if (e.source === frame.contentWindow && (e.data?.call === "done" || problem)) finish();
     };
     addEventListener("message", ended);
-    const timer = setTimeout(() => finish(problem ?? "it hangs"), 8000);
+    const timer = setTimeout(() => finish(problem ?? "it hangs"), 15000);
     frame.srcdoc = page(html, extra);
     document.body.append(frame);
   });
@@ -147,8 +148,11 @@ export async function checkWidget(
   const problem = await tryOut(html, PRESS, app);
   if (problem || !tests) return problem;
   const count = Math.min(15, tests.match(/^\s*test\s*\(/gm)?.length ?? 0);
-  const all = await Promise.all(
-    Array.from({ length: count }, (_, n) => tryOut(html, trial(tests, n), app)),
-  );
+  const all: (string | undefined)[] = [];
+  // A few at a time, so that the app stays quick.
+  while (all.length < count)
+    all.push(
+      ...(await Promise.all([0, 1, 2].map((i) => tryOut(html, trial(tests, all.length + i), app)))),
+    );
   return all.flatMap((p) => (p ? [p.replace(/\s+/g, " ")] : [])).join("\n") || undefined;
 }
