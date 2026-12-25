@@ -354,6 +354,7 @@ export function compile(
       if (c.any) return c.any.map((g) => g.map(say).join(" + ")).join(" / ");
       const f = e.fields.find((x) => x.name === c.field);
       const v = [c.value].flat().map((x) => (f?.type === "enum" ? label(String(x)) : String(x)));
+      if (c.value === "") return `${c.op === "==" ? "no" : "with"} ${f?.label ?? c.field}`;
       return c.op === "==" && f?.type !== "bool" && !(f && isNumber(f))
         ? v.join(" / ")
         : `${f?.label ?? c.field} ${{ "==": "=", "!=": "≠", ">=": "≥", "<=": "≤" }[c.op as string] ?? c.op} ${v.join(" / ")}`;

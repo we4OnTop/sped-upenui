@@ -1200,6 +1200,13 @@ function resolve(app: App, names: Names) {
         warn(
           `"${String(c.value)}" needs sign-in, which the host app must add; nothing matches until then`,
         );
+      // "table = empty", "due date is not null"
+      if (
+        /^(empty|none|null|blank|missing|unset|nothing|not set)$/i.test(String(c.value)) &&
+        f.type !== "bool" &&
+        !f.options?.some((o) => key(o) === key(String(c.value)))
+      )
+        return [{ field: f.name, op: c.op, value: "" }];
       if (
         f.type === "date" &&
         [c.value]

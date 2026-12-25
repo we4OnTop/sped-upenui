@@ -201,3 +201,17 @@ it("adds a field called days to a date, and says what a filtered list shows", as
   expect(result).toMatchObject({ text: "2026-02-02" });
   expect(compile(app)).toContain('"Job: Finish < 2026-02-03"');
 });
+
+it("understands empty as a missing value, unless it is an option", async () => {
+  const app = parse(
+    "data Spot\n  name\ndata Guest\n  name\n  spot -> Spot\n  glass: empty, full\n  row Ann, , full\n  row Bo, A, empty\npage P\n  table Guest where spot is empty\n  table Guest where glass = empty",
+  );
+  const [free, dry] = app.pages[0]!.blocks as { where: object[] }[];
+  const names = async (where: object[]) =>
+    (
+      (await createStore(app)["list"]!({ entity: "Guest", where })) as { rows: { name: string }[] }
+    ).rows.map((r) => r.name);
+  expect(await names(free!.where)).toEqual(["Ann"]);
+  expect(await names(dry!.where)).toEqual(["Bo"]);
+  expect(compile(app)).toContain('"Guest: no Spot"');
+});
