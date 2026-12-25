@@ -56,8 +56,10 @@ const test = (name, run) => __tests.push([name, run]);
 const expect = (ok, wrong) => { if (!ok) throw new Error(wrong || "not as expected"); };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const find = (text) => {
-  const all = [...document.body.querySelectorAll("*")].filter((e) => !/^(SCRIPT|STYLE)$/.test(e.tagName) && e.getClientRects().length && ((e.innerText ?? e.textContent) + " " + (e.placeholder || "")).includes(text));
-  const hit = all.find((e) => !all.some((x) => x !== e && e.contains(x)));
+  const shown = (e) => (e.innerText ?? e.textContent).trim() || e.placeholder || "";
+  const all = [...document.body.querySelectorAll("*")].filter((e) => !/^(SCRIPT|STYLE)$/.test(e.tagName) && e.getClientRects().length && shown(e).includes(text));
+  // "Open" means the button, not a label or a longer text with that word.
+  const hit = all.find((e) => e.tagName === "BUTTON" && shown(e) === text) || all.find((e) => !all.some((x) => x !== e && e.contains(x)));
   if (!hit) throw new Error('nothing shows "' + text + '"');
   return hit;
 };
@@ -67,20 +69,27 @@ Element.prototype.releasePointerCapture = () => { __held = null; };
 Element.prototype.hasPointerCapture = function () { return __held === this; };
 const __point = (type, target, x, y) => (__held || target).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, pointerType: "mouse", button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y }));
 const __middle = (e) => { if (!e) throw new Error("the element is not there"); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+// What lies under something else cannot be reached by a person either.
+const __reach = (e, x, y) => {
+  const top = document.elementFromPoint(x, y);
+  if (top && !e.contains(top) && !top.contains(e)) throw new Error('"' + (e.innerText || e.id || e.tagName).trim().slice(0, 40) + '" is covered by "' + (top.innerText || top.id || top.tagName).trim().slice(0, 40) + '"');
+};
 const click = async (e) => {
   const [x, y] = __middle(e);
+  __reach(e, x, y);
   __point("pointerdown", e, x, y); __point("pointerup", e, x, y); __held = null;
   e.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y }));
   await __idle();
 };
 const type = async (e, value) => {
-  __middle(e); e.focus();
+  __middle(e);
   if (e.type === "checkbox" || e.type === "radio") { if (e.checked !== (String(value) === "true")) e.click(); }
   else { e.value = value; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); }
   await __idle();
 };
 const drag = async (from, to) => {
   const [a, b] = __middle(from), [c, d] = __middle(to);
+  __reach(from, a, b); __reach(to, c, d);
   __point("pointerdown", from, a, b);
   for (let i = 1; i <= 8; i++) { const x = a + ((c - a) * i) / 8, y = b + ((d - b) * i) / 8; __point("pointermove", document.elementFromPoint(x, y) || to, x, y); await wait(10); }
   __point("pointerup", document.elementFromPoint(c, d) || to, c, d); __held = null;

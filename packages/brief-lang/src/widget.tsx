@@ -113,7 +113,9 @@ function tryOut(html: string, extra: string, app: App): Promise<string | undefin
     // Inside the window: browsers slow down frames that are scrolled away.
     frame.style.cssText =
       "position:fixed;left:0;top:0;width:900px;height:3000px;opacity:0;pointer-events:none;z-index:-1";
-    frame.inert = true;
+    // Not `inert`: that would also hide the elements from `elementFromPoint`, which dragging needs.
+    frame.tabIndex = -1;
+    frame.ariaHidden = "true";
     let problem: string | undefined;
     const finish = (p = problem) => {
       clearTimeout(timer);
@@ -131,7 +133,8 @@ function tryOut(html: string, extra: string, app: App): Promise<string | undefin
     };
     addEventListener("message", ended);
     const timer = setTimeout(() => finish(problem ?? "it hangs"), 15000);
-    frame.srcdoc = page(html, extra);
+    // It must not take the focus from the person who is using the app.
+    frame.srcdoc = page(html, `;HTMLElement.prototype.focus = () => {};${extra}`);
     document.body.append(frame);
   });
 }
