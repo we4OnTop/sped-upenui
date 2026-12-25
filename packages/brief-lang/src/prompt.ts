@@ -75,6 +75,29 @@ Rules:
 - Put record text into the page with textContent, never with innerHTML.
 - Drag with pointer events so that touch works, and also allow clicking: first the thing, then the target.`;
 
+/** For the session that tries out a widget; the helpers are in frame.ts. */
+export const TEST_PROMPT = `Write checks that try out one interactive part of a web app the way a person would use it. You get the request, the description of the part and its code. Output only plain JavaScript in this form:
+test("a person sees the total change when adding an item", async () => {
+  await click(find("Coffee"));
+  expect(document.querySelector(".total").textContent.includes("2.50"), "the total stays the same");
+});
+
+Each check runs in a freshly loaded page with a copy of the sample records. It can use:
+document      the page of the part
+find("text")      the innermost element that shows this text
+await click(element)
+await type(element, "value")      also for select, checkbox (true or false) and slider
+await drag(element, targetElement)
+await wait(ms)
+await app.list("Name"), await app.save("Name", {...}), await app.remove("Name", id)      the records, as in the code of the part
+expect(condition, "what is wrong")
+
+Rules:
+- One check for each thing the request or the description wants from this part, at most 10, the hardest ones included: rules, limits, messages, saved results. Leave out what other pages of the app do.
+- Expect what the request says, not what the code does: the checks are there to find where the code is wrong. Use the code only to find elements.
+- Look at what a person sees or at saved records, never at variables. Read the sample records first instead of assuming them, and create what you need.
+- A check must end within 4 seconds.`;
+
 /** For the sessions that write sample records. */
 export const DATA_PROMPT = `Write realistic sample records for one record type of an app. Output only CSV: first the header line with the given columns, then the records. Put values that contain a comma in double quotes.
 Use the language of the request, plausible names and numbers, and vary them. Values must agree with each other within a record. Dates are YYYY-MM-DD, spread from some weeks before today to some weeks after it, as fits the column.`;

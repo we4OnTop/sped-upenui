@@ -47,6 +47,51 @@ const BRIDGE = `(() => {
   addEventListener("load", () => { new ResizeObserver(size).observe(document.documentElement); size(); });
 })()`;
 
+/** The helpers of TEST_PROMPT, and a run of check number `n`. Synthetic pointers cannot be captured, so that is imitated. */
+export const trial = (tests: string, n: number) => `
+const __tests = [];
+const test = (name, run) => __tests.push([name, run]);
+const expect = (ok, wrong) => { if (!ok) throw new Error(wrong || "not as expected"); };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const find = (text) => {
+  const all = [...document.body.querySelectorAll("*")].filter((e) => !/^(SCRIPT|STYLE)$/.test(e.tagName) && e.getClientRects().length && ((e.innerText ?? e.textContent) + " " + (e.placeholder || "")).includes(text));
+  const hit = all.find((e) => !all.some((x) => x !== e && e.contains(x)));
+  if (!hit) throw new Error('nothing shows "' + text + '"');
+  return hit;
+};
+let __held = null;
+Element.prototype.setPointerCapture = function () { __held = this; };
+Element.prototype.releasePointerCapture = () => { __held = null; };
+Element.prototype.hasPointerCapture = function () { return __held === this; };
+const __point = (type, target, x, y) => (__held || target).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, pointerType: "mouse", button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y }));
+const __middle = (e) => { if (!e) throw new Error("the element is not there"); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+const click = async (e) => {
+  const [x, y] = __middle(e);
+  __point("pointerdown", e, x, y); __point("pointerup", e, x, y); __held = null;
+  e.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y }));
+  await wait(120);
+};
+const type = async (e, value) => {
+  __middle(e); e.focus();
+  if (e.type === "checkbox" || e.type === "radio") { if (e.checked !== (String(value) === "true")) e.click(); }
+  else { e.value = value; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); }
+  await wait(120);
+};
+const drag = async (from, to) => {
+  const [a, b] = __middle(from), [c, d] = __middle(to);
+  __point("pointerdown", from, a, b);
+  for (let i = 1; i <= 8; i++) { const x = a + ((c - a) * i) / 8, y = b + ((d - b) * i) / 8; __point("pointermove", document.elementFromPoint(x, y) || to, x, y); await wait(10); }
+  __point("pointerup", document.elementFromPoint(c, d) || to, c, d); __held = null;
+  await wait(120);
+};
+${guardLoops(tests).replace(/<\/script/gi, "<\\/script")}
+;addEventListener("load", () => setTimeout(async () => {
+  const [name, run] = __tests[${n}] || ["", () => {}];
+  try { await Promise.race([run(), wait(5000).then(() => { throw new Error("it takes too long"); })]); }
+  catch (e) { parent.postMessage({ error: name + ": " + ((e && e.message) || e) }, "*"); }
+  parent.postMessage({ call: "done" }, "*");
+}, 300))`;
+
 /** `while (a)` becomes `while (__tick(), a)`, and `for (a; b; c)` becomes `for (a; __tick(), b; c)`. */
 export function guardLoops(js: string): string {
   let res = "";

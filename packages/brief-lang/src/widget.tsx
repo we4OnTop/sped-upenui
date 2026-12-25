@@ -2,7 +2,7 @@
 import { defineComponent, useTriggerAction } from "@openuidev/react-lang";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod/v4";
-import { page } from "./frame";
+import { page, trial } from "./frame";
 import type { App } from "./parse";
 import { createStore } from "./store";
 
@@ -93,22 +93,26 @@ export const createWidget = (tools: Tools) =>
     },
   });
 
-/** Loads a widget out of sight, on a copy of the sample data, and presses its buttons. */
-export function checkWidget(html: string, app: App): Promise<string | undefined> {
-  const press = `;addEventListener("load", () => setTimeout(async () => {
-    if (!document.body.innerText.trim() && !document.querySelector("canvas,svg,input,button")) return parent.postMessage({ error: "it shows nothing" }, "*");
-    for (let i = 0; i < 25; i++) {
-      const all = [...document.querySelectorAll("button:not(:disabled)")];
-      if (!all.length) break;
-      all[(i * 7) % all.length].click();
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    parent.postMessage({ call: "done" }, "*");
-  }, 300))`;
+const PRESS = `;addEventListener("load", () => setTimeout(async () => {
+  if (!document.body.innerText.trim() && !document.querySelector("canvas,svg,input,button")) return parent.postMessage({ error: "it shows nothing" }, "*");
+  for (let i = 0; i < 25; i++) {
+    const all = [...document.querySelectorAll("button:not(:disabled)")];
+    if (!all.length) break;
+    all[(i * 7) % all.length].click();
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  parent.postMessage({ call: "done" }, "*");
+}, 300))`;
+
+/** Runs a page out of sight on a copy of the sample data until it reports that it is done. */
+function tryOut(html: string, extra: string, app: App): Promise<string | undefined> {
   return new Promise((done) => {
     const frame = document.createElement("iframe");
     frame.sandbox.add("allow-scripts");
-    frame.style.cssText = "position:fixed;left:-9999px;width:900px;height:700px";
+    // Inside the window: browsers slow down frames that are scrolled away.
+    frame.style.cssText =
+      "position:fixed;left:0;top:0;width:900px;height:3000px;opacity:0;pointer-events:none;z-index:-1";
+    frame.inert = true;
     let problem: string | undefined;
     const finish = (p = problem) => {
       clearTimeout(timer);
@@ -125,8 +129,26 @@ export function checkWidget(html: string, app: App): Promise<string | undefined>
       if (e.source === frame.contentWindow && (e.data?.call === "done" || problem)) finish();
     };
     addEventListener("message", ended);
-    const timer = setTimeout(() => finish(problem ?? "it hangs"), 6000);
-    frame.srcdoc = page(html, press);
+    const timer = setTimeout(() => finish(problem ?? "it hangs"), 8000);
+    frame.srcdoc = page(html, extra);
     document.body.append(frame);
   });
+}
+
+/**
+ * Loads a widget and presses its buttons, then runs `tests` (see TEST_PROMPT), each in a page of its own.
+ * Returns what went wrong, one line per problem.
+ */
+export async function checkWidget(
+  html: string,
+  app: App,
+  tests?: string,
+): Promise<string | undefined> {
+  const problem = await tryOut(html, PRESS, app);
+  if (problem || !tests) return problem;
+  const count = Math.min(15, tests.match(/^\s*test\s*\(/gm)?.length ?? 0);
+  const all = await Promise.all(
+    Array.from({ length: count }, (_, n) => tryOut(html, trial(tests, n), app)),
+  );
+  return all.flatMap((p) => (p ? [p.replace(/\s+/g, " ")] : [])).join("\n") || undefined;
 }

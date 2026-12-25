@@ -121,14 +121,35 @@ describe("build", () => {
         if (c.task === "app") return APP;
         if (c.task === "review")
           return "page Plan\n  widget Hall plan of Booking: now with prices\n  stat Booked = count Booking where status = booked";
-        return c.user.includes("current code")
-          ? c.user.includes("prices")
-            ? "<b>2</b><script>1</script>"
-            : "OK"
-          : CODE;
+        return c.user.includes("prices") ? "<b>2</b><script>1</script>" : CODE;
       }, calls),
     });
     expect(done.widgets["Hall plan"]).toContain("<b>2</b>");
+  });
+
+  it("takes improved code only if fewer checks fail", async () => {
+    const page = (n: number) => `<b>${n}</b><script>1</script>`;
+    const problems: Record<string, string | undefined> = {
+      [page(1)]: "a: x\nb: y",
+      [page(2)]: "a: x\nc: z",
+      [page(3)]: "a: x",
+    };
+    let n = 1;
+    const asked: string[] = [];
+    const done = await build("x", {
+      records: 0,
+      reviews: 3,
+      llm: model((c) => {
+        asked.push(c.task);
+        if (c.task === "app") return APP;
+        if (c.task === "test") return 'test("a", async () => {})';
+        return c.task === "widget" ? page(n++) : "OK";
+      }),
+      check: async (html, _, tests) => (tests ? problems[html] : undefined),
+    });
+    expect(done.widgets["Hall plan"]).toBe(page(4));
+    // Page 2 is refused; page 3 and then 4 are better.
+    expect(asked.filter((t) => t === "widget")).toHaveLength(4);
   });
 
   it("repairs a widget that does not run, and never shows a broken one", async () => {

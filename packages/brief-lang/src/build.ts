@@ -4,12 +4,12 @@
  */
 import { compile } from "./compile";
 import { cells, findLoop, isHeader, key, parse, type App, type Block, type Entity } from "./parse";
-import { DATA_PROMPT, PROMPT, WIDGET_PROMPT } from "./prompt";
+import { DATA_PROMPT, PROMPT, TEST_PROMPT, WIDGET_PROMPT } from "./prompt";
 import { createStore } from "./store";
 
 export interface Call {
-  /** For choosing a model or a reasoning setting: "widget" is code, "data" is easy. */
-  task: "app" | "data" | "widget" | "review";
+  /** For choosing a model or a reasoning setting: "widget" and "test" are code, "data" is easy. */
+  task: "app" | "data" | "widget" | "test" | "review";
   system: string;
   user: string;
   signal?: AbortSignal;
@@ -28,9 +28,9 @@ export interface Update {
 export interface BuildOptions {
   llm: (call: Call) => AsyncIterable<string>;
   onUpdate?: (update: Update) => void;
-  /** Tries a widget; returns what is wrong with it. In a browser: `checkWidget`. */
-  check?: (html: string, app: App) => Promise<string | undefined>;
-  /** Passes over the finished app and each widget, looking for what the request still misses. */
+  /** Tries a widget, also with `tests`; returns its problems, one per line. In a browser: `checkWidget`. */
+  check?: (html: string, app: App, tests?: string) => Promise<string | undefined>;
+  /** Rounds of comparing the app with the request, and of testing and repairing each widget. */
   reviews?: number;
   /** Sample records per type. */
   records?: number;
@@ -109,17 +109,19 @@ const code = (s: string) =>
     .replace(/\n```[\s\S]*$/, "")
     .replace(/^[^<]*(?=<)/, "")
     .trim();
+const compiles = (js: string): string | undefined => {
+  try {
+    // The frame runs it in an async function. This only compiles it.
+    new Function(`return async () => {${js}\n}`);
+  } catch (e) {
+    if (e instanceof SyntaxError) return `syntax error: ${e.message}`;
+  }
+  return undefined;
+};
 function syntax(html: string): string | undefined {
   const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
   if (!scripts.length) return "there is no complete <script>";
-  for (const m of scripts)
-    try {
-      // The frame runs it in an async function. This only compiles it.
-      new Function(`return async () => {${m[1]}\n}`);
-    } catch (e) {
-      if (e instanceof SyntaxError) return `syntax error: ${e.message}`;
-    }
-  return undefined;
+  return scripts.map((m) => compiles(m[1]!)).find(Boolean);
 }
 
 export async function build(request: string, options: BuildOptions): Promise<Update> {
@@ -216,27 +218,47 @@ export async function build(request: string, options: BuildOptions): Promise<Upd
       await earlier;
       const task = `The app was requested like this:\n${request}\n\nRecord types:\n${app.entities.map(describe).join("\n")}\n\nProgram this part: ${w.title}\n${w.text}`;
       let current = widgets[w.title] ?? "";
+      const accept = async (html: string) => {
+        widgets[w.title] = current = html;
+        await publish();
+      };
       const attempt = async (user: string): Promise<string | undefined> => {
-        const answer = await ask("widget", WIDGET_PROMPT, user);
-        if (/^\W*OK\b/.test(answer) && current) return undefined;
-        const html = code(answer);
+        const html = code(await ask("widget", WIDGET_PROMPT, user));
         const problem = syntax(html) ?? (await check?.(html, app));
         signal?.throwIfAborted();
         if (problem) return `${html}\n\nThis code does not work: ${problem}`;
-        widgets[w.title] = current = html;
-        await publish();
+        await accept(html);
         return undefined;
       };
       // The review may have changed what an existing widget has to do.
-      let broken = current ? undefined : await attempt(task);
+      let broken = await attempt(
+        current
+          ? `${task}\n\nThis is the current code for an earlier description:\n${current}`
+          : task,
+      );
       for (let i = 0; broken && i < 2; i++)
         broken = await attempt(`${task}\n\n${broken}\nOutput the whole corrected code.`);
-      for (let i = 0; !broken && i < reviews; i++) {
-        const before: string = current;
-        await attempt(
-          `${task}\n\nThis is the current code:\n${before}\n\nGo through the request and the description point by point and play through what people will do. If something is missing or behaves wrongly, output the whole corrected code. If everything works, output only OK.`,
+      if (broken || !check || !reviews) return;
+      // Rereading its own code told a model nothing. Failed checks do, and they show whether a change helps.
+      const tests = (
+        await ask("test", TEST_PROMPT, `${task}\n\nThis is its code:\n${current}`)
+      ).replace(/^\s*```.*$/gm, "");
+      if (compiles(tests)) return;
+      let failed = await check(current, app, tests);
+      for (let i = 0; failed && i < reviews; i++) {
+        const html = code(
+          await ask(
+            "widget",
+            WIDGET_PROMPT,
+            `${task}\n\nThis is the current code:\n${current}\n\nThese checks were run on it:\n${tests}\n\nThey failed with:\n${failed}\n\nA check can be wrong. Where the code is wrong, correct it and output the whole code. If only the checks are wrong, output only OK.`,
+          ),
         );
-        if (current === before) break;
+        if (syntax(html)) continue;
+        const left = await check(html, app, tests);
+        signal?.throwIfAborted();
+        if ((left?.split("\n").length ?? 0) >= failed.split("\n").length) continue;
+        failed = left;
+        await accept(html);
       }
     };
     programming.set(w.title, {
