@@ -1,0 +1,187 @@
+import { createParser } from "@openuidev/lang-core";
+import { describe, expect, it } from "vitest";
+import { compile, createStore, parse } from "../index";
+import { openuiSchema } from "./schema";
+
+const NOW = new Date(2026, 4, 13, 23, 30).getTime();
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+const check = (src: string) => {
+  const app = parse(src);
+  const { meta } = createParser(openuiSchema).parse(compile(app));
+  expect([meta.errors, meta.unresolved, meta.orphaned]).toEqual([[], [], []]);
+  return app;
+};
+
+describe("names in any language", () => {
+  it.each([
+    ["German", "Mitglied", "Straße", "Höhe"],
+    ["Japanese", "顧客", "名前", "電話"],
+    ["digits and reserved words", "3D Model", "length", "constructor"],
+  ])("%s", async (_, entity, a, b) => {
+    const app = check(
+      `app X\ndata ${entity}\n  ${a}*\n  ${b}: number\n  row Foo, 4\npage ${entity}\n  table ${entity}: ${a}, ${b}\n    where ${b} > 3\n  stat Total: sum of ${entity} ${b}`,
+    );
+    expect(app.warnings).toEqual([]);
+    const e = app.entities[0]!;
+    expect([e.label, ...e.fields.map((f) => f.label.toLowerCase())]).toEqual([
+      entity,
+      a.toLowerCase(),
+      b.toLowerCase(),
+    ]);
+    const { rows } = (await createStore(app, NOW)["list"]!({ entity: e.name })) as Any;
+    expect(rows[0]._[e.fields[0]!.name]).toBe("Foo");
+  });
+});
+
+describe("pages", () => {
+  it("keeps tab titles and content", () => {
+    const app = check(
+      "app X\npage A\n  tabs\n    tab One\n      text hello\n    tab Two\n      text bye",
+    );
+    expect(compile(app)).toMatch(/"One".*"hello".*"Two".*"bye"/);
+  });
+  it("respects brackets in stat arithmetic", () => {
+    const app = check(
+      "data T\n  name\n  a: number\n  b: number\npage P\n  stat Net: (sum of T a - sum of T b) / count of T",
+    );
+    expect(app.pages[0]!.blocks[0]).toMatchObject({ expr: "({0} - {1}) / {2}" });
+  });
+  it("lists records that have no visible short field", () => {
+    check("data Note\n  body: long text\npage Notes\n  cards Note");
+    check("data Note\n  photo: image\npage Notes\n  cards Note\n  table Note");
+  });
+  it("limits the lists and numbers beside an opened record to that record", () => {
+    const out = compile(
+      check(
+        "data Team\n  name\ndata Match\n  home -> Team\n  away -> Team\n  goals: number\npage Teams\n  table Team\npage Team\n  detail Team\n  table Match\n  stat Goals: sum of Match goals",
+      ),
+    );
+    expect(out.match(/field: "home\|away"/g)).toHaveLength(2);
+    expect(out).toMatch(/@Set\(\$Match_home, q\d+\.id\)/);
+  });
+});
+
+describe("derived values", () => {
+  const app = check(`data Room
+  name
+  rate: money
+  row Blue, 100
+data Stay
+  room -> Room
+  check in: date
+  check out: date
+  extras
+  months
+  nights = check out - check in
+  total = nights * room.rate + extras
+  review on = check in + months months
+  row Blue, 2026-01-31, 2026-02-03, 20, 1
+page Stays
+  stat Income = sum Stay.total
+  stat Extras = sum Stay.extras
+  stat Extras % = (Extras / Income) * 100
+  table Stay: room.rate, total, total - extras
+    where room.rate > 50 and nights > 9 or rate = 100
+  table Stay
+    where nights > 5 or extras > 50`);
+  it("handles dates, links, columns, stats of stats, and or across fields", async () => {
+    expect(app.warnings).toEqual([]);
+    const s = createStore(app, NOW);
+    const list = async (i: number) =>
+      ((await s["list"]!({ entity: "Stay", where: (app.pages[0]!.blocks[i] as Any).where })) as Any)
+        .rows;
+    const stay = app.entities[1]!;
+    const shown = Object.fromEntries(stay.fields.map((f) => [f.label, f.name]));
+    const [row] = await list(3);
+    expect(
+      ["Nights", "Total", "Review on", "Room.rate", "Total - extras"].map((l) => row._[shown[l]!]),
+    ).toEqual(["3", "$320", "2026-02-28", "$100", "$300"]);
+    expect(await list(4)).toEqual([]);
+    expect(app.pages[0]!.blocks[2]).toMatchObject({ suffix: "%", expr: "(({0}) / ({1})) * 100" });
+  });
+});
+
+describe("silence means default", () => {
+  it("lists every record type, opens it with its linked records, and puts its actions on every listing", () => {
+    const app = check(`data Car
+  plate
+data Job
+  car -> Car
+  state: open, done
+  action Finish: state = done where state = open
+page Home
+  stat Open = count Car where Job.state = open
+  table Job where state = open`);
+    expect(app.pages.map((p) => p.name)).toEqual(["Home", "Car", "Job", "Car details"]);
+    expect(app.pages[0]!.blocks).toMatchObject([
+      { aggs: [{ entity: "Job" }] },
+      { actions: [{ label: "Finish" }] },
+    ]);
+    expect(app.pages[2]!.blocks).toMatchObject([{ kind: "table", actions: [{ label: "Finish" }] }]);
+  });
+  it("adds nothing for records a page already shows or collects", () => {
+    expect(
+      parse(
+        "data Plan\n  name\ndata Message\n  text\npage Home\n  cards Plan readonly\n  form Message",
+      ).pages,
+    ).toHaveLength(1);
+  });
+});
+
+describe("conditions and values", () => {
+  const app = parse(`data Task
+  title
+  due: date
+  stock: number
+  status: todo, doing, done
+  row A, 2026-05-13, 5, todo
+  row B, 2026-05-20, 0, Done
+  row C, , 1, doing
+page P
+  table Task
+    where status = todo or doing
+  table Task
+    where due <= today + 3
+  table Task
+    where status is not done, stock > 0
+    action Use one: stock = stock - 1
+  table Task
+    where due this month`);
+  const names = async (i: number) => {
+    const { rows } = (await createStore(app, NOW)["list"]!({
+      entity: "Task",
+      where: (app.pages[0]!.blocks[i] as Any).where,
+    })) as Any;
+    return rows.map((r: Any) => r.title).join("");
+  };
+  it("understands or, relative dates, is not, and ranges", async () => {
+    expect(app.warnings).toEqual([]);
+    expect([await names(0), await names(1), await names(2), await names(3)]).toEqual([
+      "AC",
+      "A",
+      "AC",
+      "AB",
+    ]);
+  });
+  it("calculates in row actions, checks guards, and stores local dates", async () => {
+    const s = createStore(app, NOW);
+    await s["save"]!({ entity: "Task", id: "1", values: { stock: "stock - 1", due: "today" } });
+    const { rows } = (await s["list"]!({
+      entity: "Task",
+      guards: { a0: [{ field: "stock", op: ">", value: "4" }] },
+    })) as Any;
+    expect(rows[0]).toMatchObject({ stock: "4", due: "2026-05-13T00:00", _can: { a0: false } });
+  });
+  it("sorts numbers as numbers and choices in their given order", async () => {
+    const s = createStore(app, NOW);
+    const order = async (sort: string) =>
+      ((await s["list"]!({ entity: "Task", sort })) as Any).rows.map((r: Any) => r.title).join("");
+    expect([await order("stock"), await order("status")]).toEqual(["BCA", "ACB"]);
+  });
+});
+
+it("stays linear on long whitespace", () => {
+  const t = performance.now();
+  parse(`data X\n  a${" ".repeat(50000)}b\npage P\n  table X${" ".repeat(50000)}where a = 1`);
+  expect(performance.now() - t).toBeLessThan(500);
+});

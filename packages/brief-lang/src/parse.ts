@@ -1,10 +1,27 @@
-/** Brief source -> AST. Every line parses to something: unknown lines become text plus a warning. */
+/**
+ * Brief source -> AST. Every line parses to something: unknown lines become text.
+ *
+ * Order matters: `data` sections are read first and every name gets an ASCII id, so page lines are
+ * parsed against known names ("due date", "Größe", "created by") instead of guessing word borders.
+ */
 
 export type FieldType =
-  | "text" | "long" | "email" | "url" | "phone" | "number" | "money"
-  | "percent" | "date" | "bool" | "image" | "enum" | "ref";
+  | "text"
+  | "long"
+  | "email"
+  | "url"
+  | "phone"
+  | "number"
+  | "money"
+  | "percent"
+  | "date"
+  | "bool"
+  | "image"
+  | "enum"
+  | "ref";
 
 export interface Field {
+  /** Unique ASCII id; `label` keeps what the model wrote. */
   name: string;
   label: string;
   type: FieldType;
@@ -12,16 +29,27 @@ export interface Field {
   options?: string[];
   ref?: string;
   default?: string;
+  /** Arithmetic over other fields ("quantity * product.price"); read-only. */
+  formula?: string;
+  /** Exists only because a page refers to it; not part of the default columns. */
+  derived?: boolean;
 }
 export interface Entity {
   name: string;
+  label: string;
   fields: Field[];
   rows: string[][];
+  /** Buttons on every editable listing of this record type. */
+  actions: RowAction[];
 }
 export interface Cond {
+  /** Record type the model wrote before the dot, if any. */
+  of?: string;
   field: string;
-  op: string;
-  value: string;
+  op: "==" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "in" | "not in";
+  value: string | string[];
+  /** Alternatives across fields: any of these groups. The fields above are then unused. */
+  any?: Cond[][];
 }
 export interface Agg {
   fn: "count" | "sum" | "avg" | "min" | "max";
@@ -31,36 +59,36 @@ export interface Agg {
   by?: string;
 }
 export interface Action {
-  kind: "page" | "new" | "url" | "set" | "none";
+  kind: "page" | "new" | "url" | "none";
   target: string;
-  sets?: Cond[];
 }
 export interface RowAction {
   label: string;
   sets: Cond[];
   where: Cond[];
 }
+export interface Listing {
+  kind: "table" | "cards" | "board" | "detail";
+  entity: string;
+  fields: string[];
+  by?: string;
+  where: Cond[];
+  sort?: { field: string; desc: boolean };
+  limit?: number;
+  readonly: boolean;
+  actions: RowAction[];
+}
 export type Block =
+  | Listing
   | { kind: "text"; text: string }
   | { kind: "note"; variant: "info" | "warning" | "success" | "error"; title: string; text: string }
-  | { kind: "stat"; label: string; /** Aggregates in `expr` appear as {0}, {1}... */ expr: string; aggs: Agg[]; type: FieldType }
+  /** `expr` is arithmetic over {0}, {1}… (indexes into `aggs`), or literal text when there are none. */
+  | { kind: "stat"; label: string; expr: string; aggs: Agg[]; prefix: string; suffix: string }
   | { kind: "chart"; shape: "bar" | "line" | "area" | "pie" | "hbar"; label: string; agg: Agg }
-  | {
-      kind: "table" | "cards" | "board" | "detail";
-      entity: string;
-      fields: string[];
-      by?: string;
-      where: Cond[];
-      sort?: { field: string; desc: boolean };
-      limit?: number;
-      readonly: boolean;
-      actions: RowAction[];
-    }
-  | { kind: "form"; title: string; entity?: string; fields: Field[] }
+  | { kind: "form"; title: string; entity?: string; fields: Field[]; submit?: string }
   | { kind: "button"; label: string; action: Action }
   | { kind: "steps" | "faq"; items: { title: string; text: string }[] }
-  | { kind: "row" | "card" | "tabs"; title: string; kids: Block[] }
-  | { kind: "tab"; title: string; kids: Block[] };
+  | { kind: "row" | "card" | "tabs" | "tab"; title: string; kids: Block[] };
 
 export interface Page {
   name: string;
@@ -81,419 +109,1172 @@ interface Line {
 }
 
 const TYPES: Record<string, FieldType> = {
-  text: "text", string: "text", str: "text", name: "text", title: "text", time: "text",
-  long: "long", longtext: "long", textarea: "long", markdown: "long", notes: "long", multiline: "long",
-  email: "email", url: "url", link: "url", phone: "phone", tel: "phone",
-  number: "number", int: "number", integer: "number", float: "number", decimal: "number", num: "number", rating: "number",
-  money: "money", currency: "money", price: "money", usd: "money",
-  percent: "percent", percentage: "percent",
-  date: "date", datetime: "date", timestamp: "date", day: "date",
-  bool: "bool", boolean: "bool", checkbox: "bool", toggle: "bool", switch: "bool", yesno: "bool",
-  image: "image", photo: "image", avatar: "image",
+  text: "text",
+  string: "text",
+  str: "text",
+  time: "text",
+  varchar: "text",
+  long: "long",
+  longtext: "long",
+  textarea: "long",
+  markdown: "long",
+  multiline: "long",
+  email: "email",
+  url: "url",
+  link: "url",
+  phone: "phone",
+  tel: "phone",
+  number: "number",
+  int: "number",
+  integer: "number",
+  float: "number",
+  decimal: "number",
+  num: "number",
+  money: "money",
+  currency: "money",
+  usd: "money",
+  eur: "money",
+  percent: "percent",
+  percentage: "percent",
+  date: "date",
+  datetime: "date",
+  timestamp: "date",
+  bool: "bool",
+  boolean: "bool",
+  checkbox: "bool",
+  toggle: "bool",
+  image: "image",
+  photo: "image",
+  avatar: "image",
 };
+/** Types that are also everyday nouns, so "joined date" keeps its full name. */
+const NOUN_TYPES = new Set<FieldType>(["email", "phone", "date", "url", "image", "number"]);
+const ID_NUMBER =
+  /\b(insurance|account|serial|order|invoice|tracking|policy|licen[cs]e|room|passport|card|reference|case|ticket|registration|vat|tax|id|phone|flight|table|house|part|model|batch|contract)\s+(number|no\.?)$/i;
+const QUALIFIER =
+  /^(\d|[<>(≥≤$€£]|(unique|min|max|auto\w*|default|positive|negative|integer|whole|usd|eur|gbp|in|between|up to|from|not|must|nullable|indexed|primary|hidden|computed|today|now)\b)/i;
 
 /** Used only when a field has no explicit type, so the model can leave the obvious ones out. */
-function inferType(name: string): FieldType {
-  const n = name.toLowerCase();
-  if (/e-?mail/.test(n)) return "email";
-  if (/phone|mobile/.test(n)) return "phone";
+function inferType(text: string): FieldType {
+  const n = text.toLowerCase().trim();
+  const last = n.split(/[\s_-]+/).pop()!;
+  if (/e-?mail$/.test(n)) return "email";
+  if (/(phone|mobile)( (number|no\.?))?$|^tel$/.test(n)) return "phone";
+  if (ID_NUMBER.test(n)) return "text";
   if (/(url|website|link)$/.test(n)) return "url";
-  if (/^(is|has)[A-Z_]/.test(name) || /^(active|enabled|done|completed|archived|published)$/.test(n)) return "bool";
-  if (/(date|due|deadline|birthday|_at)$|[a-z]At$/i.test(name) || /^(start|end|joined|created|updated)$/.test(n)) return "date";
-  if (/price|amount|cost|salary|revenue|budget|balance|total|fee/.test(n)) return "money";
-  if (/percent|progress/.test(n)) return "percent";
-  if (/count|quantity|qty|stock|age$|hours|minutes|duration|rating|score|capacity|points|calories|weight/.test(n)) return "number";
-  if (/description|notes?$|bio$|body|content|comment|message|summary|address|instructions/.test(n)) return "long";
-  if (/image|photo|avatar/.test(n)) return "image";
+  if (/^(is|has) /.test(n) || /^(active|enabled|done|completed|archived|published)$/.test(n))
+    return "bool";
+  if (
+    /(date|due|deadline|birthday|birth|datum)$|^date\b| (at|on)$/.test(n) ||
+    /^(start|end|joined|created|updated|due)$/.test(n)
+  )
+    return "date";
+  if (
+    /^(price|amount|cost|costs|salary|revenue|budget|balance|total|fee|fees|preis|betrag|kosten)$/.test(
+      last,
+    )
+  )
+    return "money";
+  if (/^(percent|percentage|progress)$/.test(last)) return "percent";
+  if (
+    /^(number|count|quantity|qty|stock|age|hours|minutes|duration|rating|score|capacity|points|calories|weight|anzahl)$/.test(
+      last,
+    )
+  )
+    return "number";
+  if (
+    /^(description|note|notes|bio|body|content|comment|comments|message|summary|address|instructions|beschreibung|notiz|notizen|bemerkung)$/.test(
+      last,
+    )
+  )
+    return "long";
+  if (/^(image|photo|avatar|picture)$/.test(last)) return "image";
   return "text";
 }
 
 export const key = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 /** Words that differ only by a common English plural ending compare equal. */
 const stem = (s: string) =>
-  key(s).replace(/ies$/, "y").replace(/(ss|sh|ch|x)es$/, "$1").replace(/([^s])s$/, "$1");
+  key(s)
+    .replace(/people$/, "person")
+    .replace(/children$/, "child")
+    .replace(/ies?$/, "y")
+    .replace(/(ss|sh|ch|x)es$/, "$1")
+    .replace(/([^s])s$/, "$1");
 export const same = (a: string, b: string) => stem(a) === stem(b);
+const squash = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, "");
 
 export function label(s: string): string {
-  const w = s.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/_/g, " ").trim();
+  const w = s
+    .replace(/([a-z\d])([A-Z][a-z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .trim();
   return w.charAt(0).toUpperCase() + w.slice(1);
 }
-const unquote = (s: string) => s.trim().replace(/^(["'`])(.*)\1$/s, "$2").trim();
-const camel = (s: string) =>
-  unquote(s).replace(/[\s-]+(\S)/g, (_, c: string) => c.toUpperCase()).replace(/[^\p{L}\p{N}_]/gu, "");
+const unquote = (s: string) =>
+  s
+    .trim()
+    .replace(/^(["'`])(.*)\1$/s, "$2")
+    .trim();
 const list = (s: string) =>
-  s.replace(/^[[(]|[\])]$/g, "").split(/\s*[,|]\s*/).map(unquote).filter(Boolean);
+  s
+    .replace(/^\s*[[(]|[\])]\s*$/g, "")
+    .split(/[,|]/)
+    .map(unquote)
+    .filter(Boolean);
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Text -> unique ASCII id. The same words always give the same id, so fields line up across entities. */
+class Names {
+  private ids = new Map<string, string>();
+  private spelled = new Map<string, string>();
+  id(text: string): string {
+    const known = this.ids.get(squash(text));
+    if (known) return known;
+    const plain = text.replace(/ß/g, "ss").normalize("NFKD").replace(/\p{M}/gu, "");
+    let id = plain
+      .replace(/[^A-Za-z0-9]+(\S)?/g, (_, c?: string) => (c ?? "").toUpperCase())
+      .replace(/[^A-Za-z0-9]/g, "")
+      .replace(/^[A-Z]+(?![a-z])|^[A-Z]/, (c) => c.toLowerCase());
+    // Lost letters, a leading digit, or a name the runtime treats specially.
+    if (
+      key(plain) !== id.toLowerCase() ||
+      !/^[a-z]/.test(id) ||
+      /^(id|length|constructor|prototype|toString|valueOf|hasOwnProperty)$/.test(id)
+    )
+      id = `x${this.ids.size + 1}`;
+    while ([...this.ids.values()].some((v) => v.toLowerCase() === id.toLowerCase())) id += "x";
+    this.ids.set(squash(text), id);
+    if (!/^[A-Za-z][A-Za-z0-9]*$/.test(text) || id.toLowerCase() !== text.toLowerCase())
+      this.spelled.set(text, id);
+    return id;
+  }
+  /** The reverse of `bind`, for labels. */
+  text(s: string): string {
+    const back = new Map([...this.spelled].map(([text, id]) => [id, text]));
+    return s.replace(/\w+/g, (w) => back.get(w) ?? w);
+  }
+  /** Replace every spelling that is not one plain word by its id. */
+  bind(s: string): string {
+    if (!this.spelled.size) return s;
+    const alts = [...this.spelled.keys()].sort((a, b) => b.length - a.length);
+    const re = new RegExp(
+      `(?<![\\p{L}\\p{N}_])(?:${alts
+        .map(
+          (a) =>
+            `(${a
+              .split(/[\s_-]+/)
+              .map(esc)
+              .join("[\\s_-]*")
+              .replace(/y$/i, "(?:y|ies)")})`,
+        )
+        .join("|")})(?:e?s)?(?![\\p{L}\\p{N}_])`,
+      "giu",
+    );
+    return s.replace(
+      re,
+      (m: string, ...g: unknown[]) =>
+        this.spelled.get(alts[g.slice(0, alts.length).findIndex((x) => x !== undefined)]!) ?? m,
+    );
+  }
+}
+
+const HEADER = /^#*\s*(app|data|page)\b\s*:?\s*(\S.*)$/i;
+function isHeader(text: string, indent: number): boolean {
+  const m = HEADER.exec(text);
+  if (!m || /[.!?]$/.test(text)) return false;
+  // "page count: number" is a field and "Page speed matters to us" is prose; "  page Books" is a header.
+  return indent === 0
+    ? /^(#|[a-z])/.test(text) || text.split(/\s+/).length <= 5
+    : /^(data|page)\s+[^:]+$/.test(text) && text.split(/\s+/).length <= 6;
+}
 
 function toTree(src: string): Line[] {
   const top: Line[] = [];
   const stack: Line[] = [];
   src.split(/\r?\n/).forEach((raw, i) => {
-    const text = raw.trim();
-    if (!text || /^```/.test(text) || /^(\/\/|---$)/.test(text)) return;
+    // Models can loop on whitespace; collapsing it also keeps every later pattern linear.
+    const text = raw.trim().replace(/\s+/g, " ").slice(0, 2000);
+    if (!text || /^(```|commentary:)/.test(text) || /^(\/\/|---$)/.test(text)) return;
     const indent = raw.replace(/\t/g, "  ").search(/\S/);
     const line: Line = { n: i + 1, text, indent, kids: [] };
-    // Section headers are top-level wherever they are indented.
-    const section = /^#*\s*(app|data|page)\b\s*:?\s*\S/i.test(text) && (indent === 0 || /^(data|page)\b/i.test(text));
-    while (stack.length && (section || stack[stack.length - 1]!.indent >= indent)) stack.pop();
+    const header = isHeader(text, indent);
+    while (stack.length && (header || stack[stack.length - 1]!.indent >= indent)) stack.pop();
     (stack.length ? stack[stack.length - 1]!.kids : top).push(line);
     stack.push(line);
   });
   return top;
 }
 
-function parseField(src: string): Field | null {
-  let s = src.replace(/^[-*•]\s+/, "").trim();
+function parseField(src: string, names: Names): Field | null {
   let required = false;
-  s = s.replace(/\s*(\*|[,(]?\s*\brequired\b\s*\)?)/gi, () => ((required = true), " ")).trim();
-  s = s.replace(/[,(]?\s*\boptional\b\s*\)?/gi, "").replace(/\?(?=\s|:|$)/, "").trim();
-  const m = /^([^:|>=]+?)\s*(?::\s*(.*)|(->\s*.*))$/.exec(s) ?? /^(\S+)\s*(.*)$/.exec(s);
-  if (!m) return null;
-  const name = camel(m[1]!);
-  if (!name) return null;
-  let spec = (m[2] ?? m[3] ?? "").trim();
-  let def: string | undefined;
-  spec = spec.replace(/\s*(?:=|\bdefault\b:?)\s*([^,|]+)$/i, (_, d: string) => ((def = unquote(d)), "")).trim();
-  spec = spec.replace(/^enum\b\s*:?\s*/i, "");
-  const f: Field = { name, label: label(name), type: "text", required };
-  if (def) f.default = def;
-  const ref = /^(?:->|ref\b|link to\b)\s*:?\s*(\w+)/i.exec(spec);
-  if (ref) return { ...f, type: "ref", ref: ref[1]! };
-  const typed = TYPES[key(spec)] ?? (/^long/i.test(spec) ? "long" : undefined);
-  if (typed) return { ...f, type: typed };
-  const opts = /[,|]/.test(spec) ? list(spec) : [];
-  if (opts.length > 1) return { ...f, type: "enum", options: opts };
-  // One capitalised word may name an entity; resolve() turns it into a ref or back into text.
-  if (/^[A-Z]\w*$/.test(spec)) return { ...f, type: "ref", ref: spec };
-  return { ...f, type: spec ? "text" : inferType(name) };
+  const s = src
+    .replace(/^[-*•] /, "")
+    .replace(/^field:? (?=\S)/i, "")
+    .replace(/ ?\*(?= ?(:|->|=|$)| (?=\w+$))/, () => ((required = true), " "))
+    .replace(/[,(]? ?\brequired\b ?\)?/gi, () => ((required = true), " "))
+    .replace(/[,(]? ?\boptional\b ?\)?/gi, " ")
+    .replace(/\?(?= |:|$)/, "")
+    .replace(/ +/g, " ")
+    .trim();
+  let text: string;
+  let spec: string;
+  const split = /^([^:|>=]+?) ?(?:: ?(.*)|((?:->|=).*))$/.exec(s);
+  if (split) [text, spec] = [split[1]!, split[2] ?? split[3]!];
+  else {
+    // Without a colon the last word may be a type, part of the name, or both ("support email", "due date").
+    const tail = /^(.+) (long text|\S+)$/i.exec(s);
+    const type = tail && TYPES[key(tail[2]!)];
+    const doubled = tail && key(tail[1]!).endsWith(key(tail[2]!));
+    if (
+      tail &&
+      type &&
+      (doubled || !NOUN_TYPES.has(type) || /^(int|float|decimal|num$)/i.test(tail[2]!))
+    )
+      [text, spec] = [tail[1]!, tail[2]!];
+    else if (/[,|]/.test(s))
+      [, text, spec] = /^(\S+) ?(.*)$/.exec(s) as unknown as [string, string, string];
+    else [text, spec] = [s, ""];
+  }
+  text = unquote(text);
+  if (!key(text)) return null;
+  const f: Field = { name: names.id(text), label: label(text), type: "text", required };
+  spec = spec
+    .replace(/ ?(?:=|\bdefault\b:?) ?([^,|]+)$/i, (_, d: string) => ((f.default = unquote(d)), ""))
+    .replace(/^(enum|options?|one of)\b ?:? ?/i, "")
+    .trim();
+  // Kept as a candidate; resolve() accepts it only if every name in it is a numeric field.
+  if (f.default && /(\S [-+*/] \S)|\*|\w\/\w/.test(f.default)) f.formula = f.default;
+  const ref = /^(?:->|ref\b|link to\b) ?:? ?(.+)$/i.exec(spec);
+  if (ref) return { ...f, type: "ref", ref: unquote(ref[1]!.replace(/[,(].*$/, "")) };
+  const opts = list(spec);
+  const typed =
+    TYPES[key(opts[0] ?? "")] ??
+    TYPES[key(/^\S+/.exec(spec)?.[0] ?? "")] ??
+    (/^long/i.test(spec) ? "long" : undefined);
+  if (typed && (opts.length < 2 || opts.slice(1).every((o) => QUALIFIER.test(o))))
+    return { ...f, type: typed === "number" && inferType(text) === "phone" ? "phone" : typed };
+  if (opts.length > 1) return { ...f, type: "enum", options: [...new Set(opts)] };
+  // One capitalised name may be another record type; resolve() turns it into a link or back into text.
+  if (/^\p{Lu}[\p{L}\p{N} ]*$/u.test(spec)) return { ...f, type: "ref", ref: spec };
+  return { ...f, type: spec ? "text" : inferType(text) };
 }
 
-const OPS: Record<string, string> = { "=": "==", "==": "==", is: "==", "!=": "!=", "<>": "!=", ">": ">", "<": "<", ">=": ">=", "<=": "<=", contains: "contains" };
-function parseConds(s: string): Cond[] {
-  return s.split(/\s+and\s+|\s*(?:,|&&)\s*/i).flatMap((c) => {
-    const m = /^\(?\s*([\w.]+)\s*(>=|<=|!=|<>|==?|>|<|\bis\b|\bcontains\b)\s*(.+?)\s*\)?$/i.exec(c.trim());
-    if (m) return [{ field: m[1]!.split(".").pop()!, op: OPS[m[2]!.toLowerCase()]!, value: unquote(m[3]!) }];
-    const flag = /^(not\s+)?(\w+)$/i.exec(c.trim());
-    return flag ? [{ field: flag[2]!, op: "==", value: flag[1] ? "false" : "true" }] : [];
-  });
-}
+const OPS: Record<string, Cond["op"]> = {
+  "=": "==",
+  "==": "==",
+  is: "==",
+  "is not": "!=",
+  "!=": "!=",
+  "<>": "!=",
+  ">": ">",
+  "<": "<",
+  ">=": ">=",
+  "<=": "<=",
+  contains: "contains",
+  in: "in",
+  "not in": "not in",
+  before: "<",
+  after: ">",
+};
+const COND =
+  /^\(?(\w[\w. ]*?) ?(>=|<=|!=|<>|==?|>|<|\b(?:is not|is|contains|not in|in|before|after)\b) ?(.+?)\)?$/i;
 
-const AGG = /\b(count|sum|avg|average|mean|min|max)\b\s*(?:of\s+)?\(?\s*([A-Za-z_]\w*)(?:\s*\.\s*(\w+))?((?:\s*\)?\s*where\s+(?:(?!\s+by\s+|\s[-+*/]\s).)+))?\s*\)?/gi;
-function parseAggs(s: string): { expr: string; aggs: Agg[] } {
-  const aggs: Agg[] = [];
-  const expr = s.replace(AGG, (_, fn: string, entity: string, field?: string, where?: string) => {
-    const f = fn.toLowerCase().replace(/average|mean/, "avg") as Agg["fn"];
-    aggs.push({ fn: f, entity, field, where: where ? parseConds(where.replace(/^[\s)]*where\s+/i, "").replace(/\)\s*$/, "")) : [] });
-    return `{${aggs.length - 1}}`;
-  });
-  return { expr: expr.trim(), aggs };
-}
-
-function parseAction(s: string): Action {
-  const t = unquote(s.replace(/^(go to|open|goto|page)\s+/i, ""));
-  const add = /^(?:new|add|create)\s+(\w+)/i.exec(t);
-  if (add) return { kind: "new", target: add[1]! };
-  if (/^(https?:|mailto:)/i.test(t)) return { kind: "url", target: t };
-  return { kind: t ? "page" : "none", target: t };
-}
-
-const KEYWORDS = /^(text|note|info|warning|success|error|stat|kpi|metric|chart|table|cards|list|grid|board|kanban|detail|details|form|button|steps|faq|row|columns|card|section|tabs|tab|divider)\b(?!\s*[.!?]|')/i;
-
-function parseBlocks(lines: Line[], app: App): Block[] {
-  const out: Block[] = [];
-  const text = (t: string) => {
-    const last = out[out.length - 1];
-    // Consecutive markdown lines are one paragraph/list, so bullets stay together.
-    if (last?.kind === "text") last.text += "\n" + t;
-    else out.push({ kind: "text", text: t });
-  };
-  for (const l of lines) {
-    const line = l.text.replace(/^[-*•]\s+(?=(stat|chart|table|cards|board|detail|form|button|tabs?|card|row)\b)/i, "");
-    const m = KEYWORDS.exec(line);
-    if (!m) {
-      text(line);
-      l.kids.forEach((k) => text(k.text));
-      continue;
+function parseConds(s: string, warn: (m: string) => void): Cond[] {
+  // Commas separate conditions, except inside a list of values.
+  const text = s.replace(/\([^()]*,[^()]*\)|\[[^\]]*\]/g, (m) => m.replace(/,/g, "|"));
+  return text.split(/, ?(?=\(?\w[\w. ]* ?(?:[=<>!]|is\b|in\b))/i).flatMap((part) => {
+    // "status = a or b": what follows "or" may be just another value.
+    const ors: string[] = [];
+    for (const x of part.split(/ or | ?\|\| ?/i)) {
+      if (ors.length && !COND.test(x)) ors[ors.length - 1] += ` or ${x}`;
+      else ors.push(x);
     }
-    const kw = m[1]!.toLowerCase();
-    const rest = line.slice(m[0].length).replace(/^\s*:\s*/, "").trim();
-    const items = () => l.kids.map((k) => {
-      const [title, ...t] = k.text.replace(/^([-*•]|\d+[.)])\s+/, "").split(/\s*(?::|\?|\s[—–|-]\s)\s*/);
-      const q = kw === "faq" && k.text.includes("?");
-      return { title: unquote(title!) + (q ? "?" : ""), text: unquote([t.join(" "), ...k.kids.map((c) => c.text)].filter(Boolean).join(" ")) };
+    const groups = ors.map((o) =>
+      o.split(/ and | ?&& ?/i).flatMap((c) => parseCond(c.trim(), warn)),
+    );
+    if (groups.length < 2) return groups[0]!;
+    const first = groups[0]![0];
+    // "status = a or status = b" is a list of values.
+    if (
+      first &&
+      groups.every(
+        (g) =>
+          g.length === 1 && g[0]!.field === first.field && (g[0]!.op === "==" || g[0]!.op === "in"),
+      )
+    )
+      return [{ ...first, op: "in" as const, value: groups.flatMap((g) => g[0]!.value) }];
+    return [{ field: "", op: "==" as const, value: "", any: groups }];
+  });
+}
+function parseCond(c: string, warn: (m: string) => void): Cond[] {
+  if (!c) return [];
+  const m = COND.exec(c);
+  const tail = (s: string) => s.split(".").pop()!.trim();
+  if (!m) {
+    const day = /^(\w[\w. ]*?) ((?:today|tomorrow|yesterday|this (?:week|month|year))\b.*)$/i.exec(
+      c,
+    );
+    if (day) return [{ field: tail(day[1]!), op: "==", value: day[2]! }];
+    const flag = /^(not |!)?(\w[\w ]*)$/i.exec(c);
+    if (flag) return [{ field: flag[2]!, op: "==", value: flag[1] ? "false" : "true" }];
+    return (warn(`condition not understood: "${c}"`), []);
+  }
+  let op = OPS[m[2]!.toLowerCase()]!;
+  const values = m[3]!.split(/ or /i);
+  if (values.length > 1 && op === "==") op = "in";
+  const of = /^(\w+) ?\./.exec(m[1]!)?.[1];
+  return [
+    {
+      ...(of && { of }),
+      field: tail(m[1]!),
+      op,
+      value:
+        op === "in" || op === "not in"
+          ? values.flatMap((v) => list(v.replace(/[()[\]]/g, "")))
+          : unquote(m[3]!),
+    },
+  ];
+}
+
+// `where` runs until "by", or until arithmetic with another aggregate or a trailing number. "today - 7" belongs to it.
+const AGG =
+  /\b(count|sum|avg|average|mean|min|max)\b ?(?:of )?(\(?) ?([A-Za-z_]\w*)(?:(?: ?\. ?| (?=[A-Za-z_]))(?!(?:by|where|per|over|of|and|or)\b)(\w+))?((?: ?\)? ?where (?:today ?[-+] ?\d+|(?! by )(?! ?\)? ?[-+*/] ?(?:\(|\d+ ?%?$|(?:count|sum|avg|min|max)\b)).)+))?/gi;
+function parseAggs(s: string, warn: (m: string) => void): { expr: string; aggs: Agg[] } {
+  const aggs: Agg[] = [];
+  s = s.replace(/\b(sum|avg|average|mean|min|max) (?:of )?(\w+) of (\w+)/gi, "$1 $3.$2");
+  let expr = "";
+  let at = 0;
+  for (const m of s.matchAll(AGG)) {
+    let end = m.index + m[0].length;
+    let where = m[5] ?? "";
+    // Close the bracket this aggregate opened, and no other.
+    if (m[2] && !/^ ?\)/.test(where)) {
+      const tail = /\) ?$/.exec(where);
+      if (tail) where = where.slice(0, tail.index);
+      else if (/^ ?\)/.test(s.slice(end))) end = s.indexOf(")", end) + 1;
+    } else if (!m[2] && (where.match(/\)/g)?.length ?? 0) > (where.match(/\(/g)?.length ?? 0)) {
+      const cut = where.lastIndexOf(")");
+      end -= where.length - cut;
+      where = where.slice(0, cut);
+    }
+    expr += s.slice(at, m.index) + `{${aggs.length}}`;
+    at = end;
+    aggs.push({
+      fn: m[1]!.toLowerCase().replace(/average|mean/, "avg") as Agg["fn"],
+      entity: m[3]!,
+      field: m[4],
+      where: parseConds(where.replace(/^ ?\)? ?where /i, ""), warn),
     });
+  }
+  return { expr: (expr + s.slice(at)).trim(), aggs };
+}
+/** Only numbers, {n}, + - * / and balanced brackets. */
+function isArithmetic(s: string): boolean {
+  let t = s.replace(/\{\d+\}|\d+(\.\d+)?/g, "N").replace(/ /g, "");
+  for (let prev = ""; prev !== t;) [prev, t] = [t, t.replace(/\(N([-+*/]N)*\)/g, "N")];
+  return /^N([-+*/]N)*$/.test(t);
+}
+
+/** null: a button every listing already has. */
+function parseAction(src: string, names: Names, warn: (m: string) => void): RowAction | null {
+  const a = /^(.+?) ?(?::|->|=>) ?(?:set )?(.+?)(?: where (.+))?$/i.exec(src);
+  const sets =
+    a && /=/.test(a[2]!) ? parseConds(names.bind(a[2]!), warn).filter((c) => c.op === "==") : [];
+  if (a && sets.length)
+    return { label: unquote(a[1]!), sets, where: a[3] ? parseConds(names.bind(a[3]), warn) : [] };
+  if (!BUILT_IN.test(unquote((a?.[1] ?? src).split(" ")[0]!)))
+    warn(`row action needs "action Label: field = value"`);
+  return null;
+}
+
+const LISTING = /^(table|cards|list|grid|board|kanban|details?)$/;
+const KEYWORD =
+  /^(text|heading|note|info|warning|success|error|stat|kpi|metric|chart|table|cards|list|grid|board|kanban|details?|form|button|steps|faq|row|columns|card|section|tabs|tab|divider)\b(?![.!?]|['’])/i;
+const CLAUSE = "(?:where|sort(?:ed)?|order(?:ed)? by|limit|by|read-?only)";
+/** Every listing, dialog and form already has these. */
+const BUILT_IN =
+  /^(save|submit|cancel|delete|remove|edit|update|apply|reset|clear|search|filter|add|new|create|view|open|close|back)( (changes|filters?|all|details|form|now))?$/i;
+
+class PageParser {
+  private stats = new Map<string, string>();
+  constructor(
+    private app: App,
+    private names: Names,
+  ) {}
+  private entity(n: string) {
+    return this.app.entities.find((e) => same(e.name, n) || same(e.label, n));
+  }
+
+  blocks(lines: Line[]): Block[] {
+    const out: Block[] = [];
+    const text = (t: string) => {
+      const last = out[out.length - 1];
+      // Consecutive markdown lines are one paragraph or list.
+      if (last?.kind === "text") last.text += "\n" + t;
+      else out.push({ kind: "text", text: t });
+    };
+    const inner = (l: Line, bullet: boolean) => {
+      for (const b of this.blocks(l.kids)) {
+        if (b.kind === "text") b.text.split("\n").forEach((t) => text(bullet ? `  ${t}` : t));
+        else out.push(b);
+      }
+    };
+    for (const l of lines) {
+      const src = l.text.replace(/^(bullet|item|feature)s?:? (?=\S)/i, "- ");
+      const line = src.replace(
+        /^[-*•] (?=(stat|chart|table|cards|board|detail|form|button|tab)\b)/,
+        "",
+      );
+      const kw = KEYWORD.exec(line)?.[1]!.toLowerCase();
+      // Keywords are lower case; a capitalised one without structure starts a sentence.
+      const prose = /^[A-Z][a-z]/.test(line) && !l.kids.length && !/[:=]|->/.test(line);
+      const made =
+        kw && !prose
+          ? this.block(
+              kw,
+              line
+                .slice(kw.length)
+                .replace(/^ ?: ?/, "")
+                .trim(),
+              l,
+            )
+          : null;
+      if (!made) {
+        text(src);
+        inner(l, /^([-*•]|\d+[.)]) /.test(src));
+      } else
+        for (const b of made) {
+          const last = out[out.length - 1];
+          if (b.kind === "text") b.text.split("\n").forEach(text);
+          // Loose `tab` lines join their neighbours.
+          else if (b.kind === "tabs" && last?.kind === "tabs" && kw === "tab")
+            last.kids.push(...b.kids);
+          else out.push(b);
+        }
+    }
+    return out;
+  }
+
+  /** null means: not this block after all, keep the line as text. */
+  private block(kw: string, rest: string, l: Line): Block[] | null {
+    const warn = (message: string) => void this.app.warnings.push({ line: l.n, message });
+    const bind = (s: string) => this.names.bind(s);
+    const kids = () => this.blocks(l.kids);
+    if (LISTING.test(kw)) return this.listing(kw, bind(rest), l, warn);
     switch (kw) {
       case "text":
-        text(unquote(rest));
-        l.kids.forEach((k) => text(k.text));
-        break;
-      case "note": case "info": case "warning": case "success": case "error": {
-        const v = /^(info|warning|success|error)\b:?\s*/i.exec(rest);
-        const body = [rest.slice(v?.[0].length ?? 0), ...l.kids.map((k) => k.text)].join(" ").trim();
-        const [title, ...t] = body.split(/:\s+/);
-        out.push({ kind: "note", variant: (v?.[1]?.toLowerCase() ?? (kw === "note" ? "info" : kw)) as "info", title: t.length ? unquote(title!) : "", text: unquote(t.length ? t.join(": ") : title!) });
-        break;
+      case "heading":
+        return [{ kind: "text", text: (kw === "heading" ? "## " : "") + unquote(rest) }, ...kids()];
+      case "note":
+      case "info":
+      case "warning":
+      case "success":
+      case "error": {
+        const v = /^(info|warning|success|error)\b:? ?/i.exec(rest);
+        const body = [rest.slice(v?.[0].length ?? 0), ...l.kids.map((k) => k.text)]
+          .join(" ")
+          .trim();
+        const at = body.indexOf(": ");
+        return [
+          {
+            kind: "note",
+            variant: (v?.[1]?.toLowerCase() ?? (kw === "note" ? "info" : kw)) as "info",
+            title: at < 0 ? "" : unquote(body.slice(0, at)),
+            text: unquote(at < 0 ? body : body.slice(at + 2)),
+          },
+        ];
       }
-      case "stat": case "kpi": case "metric": {
-        const eq = /^(.*?)\s*(?:=|:)\s*(.+)$/.exec(rest);
-        const { expr, aggs } = parseAggs(eq ? eq[2]! : rest);
-        // A literal ("99.9%") is kept as text; {n} plus arithmetic is evaluated.
-        out.push({ kind: "stat", label: unquote(eq?.[1] || rest), expr, aggs, type: "number" });
-        break;
+      case "stat":
+      case "kpi":
+      case "metric": {
+        const bare =
+          /^(count|sum|avg|average|mean|min|max)\b[ (]/i.test(rest) &&
+          !/^[^=:]*[=:] ?\(?(count|sum|avg|average|mean|min|max)\b/i.test(rest);
+        const eq = bare ? null : /^(.*?) ?[=:] ?(.+)$/.exec(rest);
+        if (!eq && !bare && !l.kids.length) return null;
+        const src = bind(eq ? eq[2]! : bare ? rest : "");
+        const by = / by (\w+)(?=$| where )/i.exec(src);
+        let { expr, aggs } = parseAggs(src.replace(by?.[0] ?? "\0", ""), warn);
+        // "Profit / Total sales": stats may use earlier stats by their label.
+        const uses = [...this.stats]
+          .filter(([k]) => squash(expr).includes(squash(k)))
+          .sort((a, b) => b[0].length - a[0].length);
+        if (uses.length) {
+          let full = eq![2]!;
+          for (const [k, v] of uses)
+            if (full.length < 1000)
+              full = full.replace(
+                new RegExp(
+                  `(?<![\\p{L}.])${k.replace(/[^\p{L}\p{N} ]/gu, "\\$&")}(?![\\p{L}.])`,
+                  "giu",
+                ),
+                () => `(${v})`,
+              );
+          ({ expr, aggs } = parseAggs(bind(full), warn));
+          if (aggs.length) this.stats.set(unquote(eq![1]!), full);
+        } else if (eq && aggs.length) this.stats.set(unquote(eq[1]!), eq[2]!);
+        const title = unquote(eq?.[1] ?? "") || this.aggLabel(aggs[0], bare ? "" : rest);
+        // One number per group is a chart, whatever the model called it.
+        if (by && aggs[0])
+          return [{ kind: "chart", shape: "bar", label: title, agg: { ...aggs[0], by: by[1]! } }];
+        if (!aggs.length) {
+          const value = unquote(eq?.[2] ?? "");
+          if (l.kids.length || value.length > 24)
+            return [
+              {
+                kind: "card",
+                title,
+                kids: [...(value ? [{ kind: "text" as const, text: value }] : []), ...kids()],
+              },
+            ];
+          return [{ kind: "stat", label: title, expr: value, aggs, prefix: "", suffix: "" }];
+        }
+        const m = /^([$€£]? ?)(.*?)( ?[%€$£]| [a-z]+)?$/i.exec(expr)!;
+        if (!isArithmetic(m[2]!))
+          warn(`"${rest}" is more than arithmetic; showing its first number`);
+        return [
+          {
+            kind: "stat",
+            label: title,
+            expr: isArithmetic(m[2]!) ? m[2]! : "{0}",
+            aggs,
+            prefix: m[1]!.trim(),
+            suffix: m[3] ?? (/%|percent/i.test(title) || /\* ?100$/.test(expr) ? "%" : ""),
+          },
+        ];
       }
       case "chart": {
-        const shape = /\b(bar|line|area|pie|donut|hbar|column)\b\s*/i.exec(rest)?.[1]?.toLowerCase() ?? "bar";
-        const body = rest.replace(new RegExp(`^${shape}\\b\\s*:?\\s*`, "i"), "");
-        const by = /\s+by\s+([\w.]+)/i.exec(body);
-        const eq = /^([^=]*?)\s*(?::|=)\s*((?:count|sum|avg|average|mean|min|max)\b.*)$/i.exec(body);
-        const agg = parseAggs((eq ? eq[2]! : body).replace(by?.[0] ?? "\0", " ")).aggs[0];
-        if (!agg) {
-          app.warnings.push({ line: l.n, message: `chart needs "count X by field" or "sum X.field by field"` });
-          break;
-        }
-        agg.by = by?.[1]!.split(".").pop();
-        const auto = `${agg.fn === "count" ? label(agg.entity) : label(agg.field ?? agg.entity)}${agg.by ? ` by ${label(agg.by).toLowerCase()}` : ""}`;
-        out.push({ kind: "chart", shape: ({ donut: "pie", column: "bar" }[shape] ?? shape) as "bar", label: unquote(eq?.[1] || auto), agg });
-        break;
+        const shape = /^(bar|line|area|pie|donut|hbar|column)\b(?: chart)? ?:? ?/i.exec(rest);
+        const body = rest.slice(shape?.[0].length ?? 0);
+        const eq = /^([^=]*?) ?[:=] ?((?:count|sum|avg|average|mean|min|max)\b.*)$/i.exec(body);
+        const src = bind(eq ? eq[2]! : body);
+        const by = / (?:by|per|over) (\w+)/i.exec(src);
+        const agg = parseAggs(src.replace(by?.[0] ?? "\0", ""), warn).aggs[0];
+        if (!agg)
+          return rest && !l.kids.length && !/ by /i.test(rest)
+            ? null
+            : (warn(`chart needs "count X by field" or "sum X.field by field"`), []);
+        if (by) agg.by = by[1];
+        const s = shape?.[1]!.toLowerCase() ?? "bar";
+        return [
+          {
+            kind: "chart",
+            shape: (s === "donut" ? "pie" : s === "column" ? "bar" : s) as "bar",
+            label: unquote(eq?.[1] ?? "") || this.aggLabel(agg, body),
+            agg,
+          },
+        ];
       }
-      case "table": case "cards": case "list": case "grid": case "board": case "kanban": case "detail": case "details": {
-        const all = [rest, ...l.kids.filter((k) => !/^(action|button)\b/i.test(k.text)).map((k) => (/^(where|sort|limit|by|read-?only)\b/i.test(k.text) ? k.text : `: ${k.text.replace(/^(fields|columns)\s*:?\s*/i, "")}`))].join(" ");
-        const take = (re: RegExp) => re.exec(all)?.[1]?.trim();
-        const end = "(?=\\s+(?:where|sort(?:ed)?|limit|by|read-?only)\\b|\\s*:|$)";
-        const where = take(new RegExp(`\\bwhere\\s+(.+?)${end}`, "i"));
-        const sort = /\bsort(?:ed)?\s+(?:by\s+)?(-?)(\w+)(?:\s+(desc|asc)\w*)?/i.exec(all);
-        const head = all.replace(/\s+(where|sort(ed)?|limit|by|read-?only)\b[^:]*/gi, "");
-        const [ent, ...cols] = head.split(/[\s:(]+/);
-        const names = list(cols.join(" ").replace(/\)$/, "")).flatMap((c) => (/,/.test(head) ? [camel(c)] : c.split(/\s+/)));
-        out.push({
-          kind: ({ list: "cards", grid: "cards", kanban: "board", details: "detail" }[kw] ?? kw) as "table",
-          entity: ent!,
-          fields: names.filter(Boolean),
-          by: take(/(?<!sort(?:ed)?\s)\bby\s+(\w+)/i),
-          where: where ? parseConds(where) : [],
-          sort: sort ? { field: sort[2]!, desc: !!sort[1] || /desc/i.test(sort[3] ?? "") } : undefined,
-          limit: Number(take(/\blimit\s+(\d+)/i)) || undefined,
-          readonly: /\bread-?only\b/i.test(all),
-          actions: l.kids.flatMap((k) => {
-            const a = /^(?:action|button)\s+(.+?)\s*(?::|->)\s*(?:set\s+)?(.+?)(?:\s+where\s+(.+))?$/i.exec(k.text);
-            const sets = a ? parseConds(a[2]!).filter((c) => c.op === "==") : [];
-            if (sets.length) return [{ label: unquote(a![1]!), sets, where: a![3] ? parseConds(a![3]) : [] }];
-            if (/^(action|button)\b/i.test(k.text)) app.warnings.push({ line: k.n, message: `row action needs "action Label: field = value"` });
-            return [];
-          }),
-        });
-        break;
+      case "form": {
+        if (!l.kids.length && !this.entity(rest.replace(/^\w+ /, "")) && !this.entity(rest))
+          return null;
+        const submit = l.kids
+          .map((k) => /^(?:button|submit)\b:? ?(.+?)(?: ?->.*)?$/i.exec(k.text)?.[1])
+          .find(Boolean);
+        const fields = l.kids
+          .filter((k) => !/^(button|submit|text|note)\b/i.test(k.text))
+          .flatMap((k) => parseField(k.text, this.names) ?? []);
+        return [
+          {
+            kind: "form",
+            title: unquote(rest) || "Form",
+            fields,
+            ...(submit && { submit: unquote(submit) }),
+          },
+        ];
       }
-      case "form":
-        out.push({ kind: "form", title: unquote(rest) || "Form", fields: l.kids.map((k) => parseField(k.text)).filter((f) => f !== null) });
-        break;
       case "button": {
-        const [lab, ...to] = rest.split(/\s*(?:->|=>)\s*/);
-        out.push({ kind: "button", label: unquote(lab!), action: parseAction(to.join(" ")) });
-        break;
+        const [lab, ...to] = rest.split(/ ?(?:->|=>) ?/);
+        const t = unquote(to.join(" ").replace(/^(go to|goto|page) /i, ""));
+        if (!lab) return [];
+        const add = /^(?:new|add|create) (.+)/i.exec(t);
+        return [
+          {
+            kind: "button",
+            label: unquote(lab),
+            action: add
+              ? { kind: "new", target: bind(add[1]!) }
+              : /^(https?:|mailto:)/i.test(t)
+                ? { kind: "url", target: t }
+                : { kind: t ? "page" : "none", target: t },
+          },
+        ];
       }
-      case "steps": case "faq":
-        out.push({ kind: kw, items: items() });
-        break;
-      case "row": case "columns":
-        out.push({ kind: "row", title: "", kids: parseBlocks(l.kids, app) });
-        break;
+      case "steps":
+      case "faq": {
+        const items: { title: string; text: string }[] = [];
+        for (const k of l.kids) {
+          const item = k.text.replace(/^([-*•]|\d+[.)]) /, "");
+          const answer = /^a: ?(.*)$/i.exec(item);
+          if (answer && items.length) {
+            items[items.length - 1]!.text = unquote(answer[1]!);
+            continue;
+          }
+          const t = item.replace(/^q: ?/i, "");
+          const ask = kw === "faq" ? /\?["'*]* ?:? ?/.exec(t) : null;
+          const at = ask ?? / ?(:| [—–-]) |:$/.exec(t);
+          const title = at ? t.slice(0, at.index) + (ask ? "?" : "") : t;
+          items.push({
+            title: unquote(title.replace(/\*\*/g, "")),
+            text: unquote(
+              [
+                at ? t.slice(at.index + at[0].length) : "",
+                ...k.kids.map((c) => c.text.replace(/^(a: ?|- )/i, "")),
+              ].join(" "),
+            ),
+          });
+        }
+        if (!items.length) return null;
+        return [
+          ...(rest ? [{ kind: "text" as const, text: `## ${unquote(rest)}` }] : []),
+          { kind: kw, items },
+        ];
+      }
+      case "row":
+      case "columns":
+        return l.kids.length ? [{ kind: "row", title: "", kids: kids() }] : null;
       case "tabs":
-        out.push({ kind: "tabs", title: "", kids: parseBlocks(l.kids.map((k) => (/^tab\b/i.test(k.text) ? k : { ...k, text: `tab ${k.text}` })), app) });
-        break;
-      case "tab": {
-        const tab: Block = { kind: "tab", title: unquote(rest), kids: parseBlocks(l.kids, app) };
-        const last = out[out.length - 1];
-        // `tab` without a `tabs` parent still groups with its neighbours.
-        if (last?.kind === "tabs" && !lines.some((x) => x.kids === l.kids && x !== l) && last.title === "\0") last.kids.push(tab);
-        else out.push({ kind: "tabs", title: "\0", kids: [tab] });
-        break;
-      }
-      case "card": case "section":
-        out.push({ kind: "card", title: unquote(rest), kids: parseBlocks(l.kids, app) });
-        break;
+        return l.kids.length
+          ? [
+              {
+                kind: "tabs",
+                title: "",
+                kids: this.blocks(
+                  l.kids.map((k) => (/^tab\b/i.test(k.text) ? k : { ...k, text: `tab ${k.text}` })),
+                ).flatMap((k) => (k.kind === "tabs" ? k.kids : [])),
+              },
+            ]
+          : null;
+      case "tab":
+        return [
+          { kind: "tabs", title: "", kids: [{ kind: "tab", title: unquote(rest), kids: kids() }] },
+        ];
+      case "card":
+      case "section":
+        return [{ kind: "card", title: unquote(rest), kids: kids() }];
       case "divider":
-        text("---");
-        break;
+        return [{ kind: "text", text: "---" }];
     }
+    return null;
   }
-  return out;
+
+  private aggLabel(a: Agg | undefined, fallback: string): string {
+    if (!a) return label(unquote(fallback));
+    const of = this.entity(a.entity)?.label ?? label(a.entity);
+    const field = a.field ? ` ${a.field.toLowerCase()}` : "";
+    const cond = a.where.map((c) => [c.value].flat().join("/")).join(", ");
+    return `${{ count: "", sum: "Total ", avg: "Average ", min: "Lowest ", max: "Highest " }[a.fn]}${of}${field}${cond ? ` (${cond})` : ""}`;
+  }
+
+  private listing(kw: string, rest: string, l: Line, warn: (m: string) => void): Block[] | null {
+    const parts = [rest];
+    const actions: RowAction[] = [];
+    const prose: Line[] = [];
+    for (const k of l.kids) {
+      // Copy written under a listing, or a second listing that only names the columns.
+      if (/^(#|[-*•] .*[a-z] [a-z])/.test(k.text) || k.kids.length) {
+        prose.push(k);
+        continue;
+      }
+      k.text = k.text.replace(/^(?:cards|card|table) .+?: ?/i, "");
+      const t = this.names.bind(k.text.replace(/^[-*•] /, ""));
+      const act = /^(?:action|button) (.+)$/i.exec(k.text.replace(/^[-*•] /, ""));
+      if (!act) {
+        parts.push(
+          new RegExp(`^${CLAUSE}\\b`, "i").test(t)
+            ? t
+            : `: ${t.replace(/^(fields|columns|show) ?:? ?/i, "")}`,
+        );
+        continue;
+      }
+      const action = parseAction(act[1]!, this.names, warn);
+      if (action) actions.push(action);
+    }
+    const all = parts.join(" ");
+    const cut = new RegExp(` ${CLAUSE}\\b(?! ?(?:,|$))|$`, "i").exec(` ${all}`)!.index;
+    const head = all.slice(0, Math.max(0, cut));
+    const [, ent = "", sep = "", cols = ""] = /^(\w+) ?([:(]?) ?(.*)$/.exec(head.trim()) ?? [];
+    if (!this.entity(ent)) {
+      // Only an explicit column list declares a record type; anything else is a sentence or a container.
+      if (ent && sep === ":" && cols.includes(",") && !l.kids.some((k) => KEYWORD.test(k.text))) {
+        warn(`"${ent}" was not declared; created from its columns`);
+        this.app.entities.push({
+          name: ent,
+          label: label(ent),
+          rows: [],
+          actions: [],
+          fields: list(cols).map((c) => ({
+            name: this.names.id(c),
+            label: label(c),
+            type: inferType(c),
+            required: false,
+          })),
+        });
+      } else if (/^(list|grid|cards)$/.test(kw) && l.kids.length)
+        return [
+          ...(rest ? [{ kind: "text" as const, text: `## ${unquote(rest)}` }] : []),
+          ...(l.kids.some((k) => /^card\b/i.test(k.text))
+            ? [{ kind: "row" as const, title: "", kids: this.blocks(l.kids) }]
+            : this.blocks(l.kids)),
+        ];
+      else
+        return /^\w+$/.test(rest) || l.kids.length
+          ? (warn(`unknown data "${ent || rest}"`), [])
+          : null;
+    }
+    const clauses = all.slice(Math.max(0, cut));
+    const take = (word: string) =>
+      new RegExp(`(?:^| )${word} (.+?)(?= ${CLAUSE}\\b(?! ?,)| ?:|$)`, "i")
+        .exec(clauses)?.[1]
+        ?.trim();
+    const sort = /^(-?)(\w+)(?: (desc|asc))?/i.exec(
+      take("(?:sort(?:ed)?(?: by)?|order(?:ed)? by)") ?? "",
+    );
+    const where = take("where");
+    // Columns may also follow the clauses, on their own line.
+    const late = / ?: (.+)$/.exec(clauses)?.[1] ?? "";
+    const names = [cols, late]
+      .flatMap((c) => (/[,|]| [-+*/] /.test(c) ? list(c) : c.split(/[ :]+/)))
+      .map((c) => c.replace(/^:? ?/, "").replace(/\)$/, ""))
+      .filter(Boolean);
+    return [
+      {
+        kind: (kw === "list" || kw === "grid"
+          ? "cards"
+          : kw === "kanban"
+            ? "board"
+            : kw === "details"
+              ? "detail"
+              : kw) as Listing["kind"],
+        entity: this.entity(ent)!.name,
+        fields: names,
+        by: take("(?<!sort(?:ed)? |order(?:ed)? )by"),
+        where: where ? parseConds(where, warn) : [],
+        sort: sort
+          ? { field: sort[2]!, desc: !!sort[1] || /desc/i.test(sort[3] ?? "") }
+          : undefined,
+        limit: Number(/ ?\blimit (\d+)/i.exec(clauses)?.[1]) || undefined,
+        readonly: /\bread-?only\b/i.test(clauses),
+        actions,
+      },
+      ...this.blocks(prose),
+    ];
+  }
 }
 
 export function parse(src: string): App {
   const app: App = { title: "App", entities: [], pages: [], warnings: [] };
-  const loose: Line[] = [];
+  const names = new Names();
+  const pages: { name: string; lines: Line[] }[] = [];
+  const data: { title: string; lines: Line[]; n: number }[] = [];
   for (const l of toTree(src)) {
-    const m = /^#*\s*(app|data|page)\b\s*:?\s*(.*)$/i.exec(l.text);
+    const m = isHeader(l.text, l.indent) ? HEADER.exec(l.text) : null;
+    const name = unquote((m?.[2] ?? "").replace(/:$/, ""));
     const kw = m?.[1]!.toLowerCase();
-    const name = unquote(m?.[2] ?? "");
-    if (kw === "app" && name) app.title = name;
-    else if (kw === "data" && name) {
-      const [n, inline] = name.split(/\s*[:(]\s*/, 2);
-      const e: Entity = { name: camel(n!), fields: [], rows: [] };
-      const specs = inline && /,/.test(inline) ? inline.replace(/\)$/, "").split(/\s*,\s*/) : [];
-      for (const k of [...specs, ...l.kids.map((x) => x.text)]) {
-        const row = /^rows?\b:?\s+(.*,.*)$/i.exec(k);
-        if (row) e.rows.push((row[1]!.match(/"[^"]*"|[^,]+/g) ?? []).map(unquote));
-        else {
-          const f = parseField(k);
-          if (f && f.name !== "id" && !e.fields.some((x) => x.name === f.name)) e.fields.push(f);
-        }
+    // A repeated section replaces the earlier one: that is the merge for edits and parallel output.
+    const put = <T>(arr: T[], item: T, at: number) => (at < 0 ? arr.push(item) : (arr[at] = item));
+    if (kw === "app") {
+      app.title = name;
+      if (l.kids.length) app.warnings.push({ line: l.n, message: "lines under app are ignored" });
+    } else if (kw === "data") {
+      const [title, inline] = name.split(/ ?[:(] ?/, 2) as [string, string?];
+      const fields = inline
+        ? inline
+            .replace(/\)$/, "")
+            .split(/ ?, ?/)
+            .map((text) => ({ n: l.n, text, indent: 0, kids: [] }))
+        : [];
+      put(
+        data,
+        { title, lines: [...fields, ...l.kids], n: l.n },
+        data.findIndex((d) => same(d.title, title)),
+      );
+    } else if (kw === "page")
+      put(
+        pages,
+        { name, lines: l.kids },
+        pages.findIndex((p) => squash(p.name) === squash(name)),
+      );
+    // Lines outside any section belong to the page above them, or to a home page.
+    else
+      (pages[pages.length - 1] ?? (pages.push({ name: "Home", lines: [] }), pages[0]!)).lines.push(
+        l,
+      );
+  }
+  // Actions name fields, so they wait until every field is known.
+  const deferred: (() => void)[] = [];
+  for (const d of data) {
+    const id = names.id(d.title);
+    const e: Entity = {
+      name: id.charAt(0).toUpperCase() + id.slice(1),
+      label: label(d.title),
+      fields: [],
+      rows: [],
+      actions: [],
+    };
+    for (const l of d.lines) {
+      const row = /^rows?\b:? ?(.*,.*)$/i.exec(l.text);
+      const action = /^(?:[-*•] )?action:? (.+)$/i.exec(l.text);
+      if (action)
+        deferred.push(() =>
+          e.actions.push(
+            ...[
+              parseAction(action[1]!, names, (message) =>
+                app.warnings.push({ line: l.n, message }),
+              ) ?? [],
+            ].flat(),
+          ),
+        );
+      else if (row)
+        e.rows.push(
+          [...row[1]!.matchAll(/(?:^|,) ?(?:"((?:[^"]|"")*)"|([^,]*))/g)].map((c) =>
+            (c[1] ?? c[2] ?? "").trim(),
+          ),
+        );
+      else {
+        const f = parseField(l.text, names);
+        if (f && key(f.label) !== "id" && !e.fields.some((x) => x.name === f.name))
+          e.fields.push(f);
       }
-      // A repeated section replaces the earlier one, which is how edits and parallel fills merge.
-      const at = app.entities.findIndex((x) => same(x.name, e.name));
-      if (at < 0) app.entities.push(e);
-      else app.entities[at] = e;
-    } else if (kw === "page" && name) {
-      const p: Page = { name, blocks: parseBlocks(l.kids, app) };
-      const at = app.pages.findIndex((x) => key(x.name) === key(name));
-      if (at < 0) app.pages.push(p);
-      else app.pages[at] = p;
-    } else loose.push(l);
+    }
+    app.entities.push(e);
   }
-  if (loose.length) {
-    // Blocks written without a page header still render.
-    const blocks = parseBlocks(loose, app);
-    if (app.pages[0]) app.pages[0].blocks.unshift(...blocks);
-    else app.pages.push({ name: "Home", blocks });
-  }
-  resolve(app);
+  deferred.forEach((run) => run());
+  const parser = new PageParser(app, names);
+  app.pages = pages.map((p) => ({ name: p.name, blocks: parser.blocks(p.lines) }));
+  resolve(app, names);
   return app;
 }
 
-/** Bind every name to a declared entity/field; drop and report what cannot be bound. */
-function resolve(app: App) {
-  const warn = (message: string) => app.warnings.push({ line: 0, message });
-  const entity = (n: string) => app.entities.find((e) => same(e.name, n));
-  const field = (e: Entity, n: string) =>
-    e.fields.find((f) => same(f.name, n)) ??
-    e.fields.find((f) => f.ref && (key(n).startsWith(key(f.name)) || same(f.ref, n)));
+/** Bind every name to a declared entity or field; drop and report what cannot be bound. */
+function resolve(app: App, names: Names) {
+  const warn = (message: string) => void app.warnings.push({ line: 0, message });
+  const entity = (n: string) => app.entities.find((e) => same(e.name, n) || same(e.label, n));
+  const field = (e: Entity, n: string) => {
+    const by = (test: (f: Field) => boolean) => e.fields.find(test);
+    const near = e.fields.filter((f) =>
+      [key(f.label), key(f.name)].some(
+        (k) => k.startsWith(key(n)) || key(n).startsWith(k) || k.endsWith(key(n)),
+      ),
+    );
+    return (
+      by((f) => same(f.name, n) || same(f.label, n)) ??
+      by((f) => !!f.ref && same(f.ref, n)) ??
+      // "phone" for "phone number": accepted when only one field fits.
+      (near.length === 1 && key(n).length > 2 ? near[0] : undefined)
+    );
+  };
+  const numeric = (f?: Field) => !!f && ["number", "money", "percent"].includes(f.type);
+  const value = (f: Field, v: string): string =>
+    f.options?.find((o) => key(o) === key(v)) ??
+    (f.type === "bool"
+      ? /^(true|yes|on|1|checked)$/i.test(v)
+        ? "true"
+        : "false"
+      : numeric(f) && /\d/.test(v) && !/[a-z]/i.test(v)
+        ? v.replace(/[^\d.\-]/g, "")
+        : v);
 
+  const link = (f: Field, where: string) => {
+    if (f.type !== "ref") return;
+    const t = entity(f.ref!);
+    if (t) f.ref = t.name;
+    else {
+      warn(`${where}.${f.label} links to unknown data "${f.ref}"; using text`);
+      f.type = "text";
+      delete f.ref;
+    }
+  };
+  for (const e of app.entities) for (const f of e.fields) link(f, e.label);
+  /** "price * quantity", "product.price", "due date - today", "last check + interval months". */
+  const formula = (
+    e: Entity,
+    src: string,
+    self?: Field,
+  ): Pick<Field, "formula" | "type" | "options"> | null => {
+    const unit = /^(.+?) (day|week|month|year)s?$/i.exec(names.bind(src));
+    const used: Field[] = [];
+    let ok = true;
+    const text = (unit?.[1] ?? names.bind(src))
+      .replace(/[\p{L}_][\p{L}\p{N}_]*(?: ?\. ?[\p{L}\p{N}_]+)?/gu, (path) => {
+        if (/^today$/i.test(path))
+          return (used.push({ name: "today", label: "", type: "date", required: false }), "today");
+        const [a, b] = path.split(/ ?\. ?/) as [string, string?];
+        const x = field(e, a);
+        const y = b && x?.ref ? field(entity(x.ref)!, b) : undefined;
+        if (!x || x === self || (b && !y)) return ((ok = false), path);
+        used.push(y ?? x);
+        return y ? `${x.name}.${y.name}` : x.name;
+      })
+      .trim();
+    if (!ok || !used.length || !/^[\w\s.+\-*/()]+$/.test(text)) return null;
+    if (/^[\w.]+$/.test(text))
+      return {
+        formula: text,
+        type: used[0]!.type === "ref" ? "text" : used[0]!.type,
+        options: used[0]!.options,
+      };
+    if (
+      used.some(
+        (f) => f.options || !["text", "date", "number", "money", "percent"].includes(f.type),
+      )
+    )
+      return null;
+    // Arithmetic on a field that has no type yet settles its type.
+    for (const f of used) if (f.type === "text") f.type = "number";
+    const shift =
+      used[0]!.type === "date" &&
+      used.slice(1).every((f) => f.type !== "date") &&
+      /^(\S+) ?([-+]) ?(\S+)$/.exec(text);
+    if (shift)
+      return {
+        formula: `${shift[1]} ${shift[2]} ${shift[3]} ${(unit?.[2] ?? /day|week|month|year/i.exec(shift[3]!)?.[0] ?? "day").toLowerCase()}`,
+        type: "date",
+      };
+    return { formula: text, type: used.some((f) => f.type === "money") ? "money" : "number" };
+  };
+  /** A column or condition that is not a field of `e` but can be worked out from its fields and links. */
+  const derive = (e: Entity, src: string): Field | undefined => {
+    const known = e.fields.find((f) => f.derived && f.label === label(src));
+    if (known) return known;
+    const via = e.fields.filter((f) => f.ref && field(entity(f.ref)!, src));
+    const res = formula(e, via.length === 1 ? `${via[0]!.name}.${src}` : src);
+    if (!res) return undefined;
+    const f: Field = {
+      name: names.id(`${e.name} ${src}`),
+      label: label(names.text(src)),
+      required: false,
+      derived: true,
+      ...res,
+    };
+    e.fields.push(f);
+    return f;
+  };
   for (const e of app.entities)
-    for (const f of e.fields)
-      if (f.type === "ref") {
-        const t = entity(f.ref!);
-        if (t) f.ref = t.name;
-        else {
-          warn(`${e.name}.${f.name} refers to unknown data "${f.ref}"; using text`);
-          f.type = "text";
-          delete f.ref;
+    for (const f of e.fields) {
+      if (f.formula) {
+        const res = formula(e, f.formula, f);
+        delete f.formula;
+        if (res) {
+          Object.assign(f, res, numeric(f) && { type: f.type }, { required: false });
+          delete f.default;
         }
       }
+      if (f.default !== undefined) f.default = value(f, f.default);
+      if (f.type === "enum" && f.default && !f.options!.includes(f.default)) delete f.default;
+    }
 
-  const conds = (e: Entity, cs: Cond[]) =>
+  const conds = (e: Entity, cs: Cond[]): Cond[] =>
     cs.flatMap((c) => {
-      const f = field(e, c.field);
-      if (!f) return warn(`${e.name} has no field "${c.field}"`), [];
-      // Enum values compare by the declared spelling.
-      return [{ ...c, field: f.name, value: f.options?.find((o) => key(o) === key(c.value)) ?? c.value }];
+      if (c.any) {
+        const any = c.any.map((g) => conds(e, g)).filter((g) => g.length);
+        return any.length ? [{ ...c, any }] : [];
+      }
+      const f = field(e, c.field) ?? derive(e, c.field);
+      // "where company = Company" on a detail page: that scoping is automatic.
+      if (typeof c.value === "string" && (!f || f.type === "ref") && entity(c.value.split(".")[0]!))
+        return [];
+      if (!f) return (warn(`${e.label} has no field "${c.field}"`), []);
+      if (
+        f.type === "date" &&
+        [c.value]
+          .flat()
+          .some((v) => !/^(\d{4}|(today|now|tomorrow|yesterday|this (week|month|year))\b)/i.test(v))
+      )
+        return (warn(`date not understood: "${String(c.value)}"`), []);
+      return [
+        {
+          field: f.name,
+          op: c.op,
+          value: Array.isArray(c.value) ? c.value.map((v) => value(f, v)) : value(f, c.value),
+        },
+      ];
     });
+  const actions = (e: Entity, as: RowAction[]) =>
+    as
+      .map((a) => ({ ...a, sets: conds(e, a.sets), where: conds(e, a.where) }))
+      .filter((a) => a.sets.length);
+  for (const e of app.entities) e.actions = actions(e, e.actions);
   const bindAgg = (a: Agg): boolean => {
     let e = entity(a.entity);
     if (!e) {
-      // "sum value" with no entity: accept it if exactly one entity has that field.
+      // "sum value" with no record type: accepted if exactly one has that field.
       const own = app.entities.filter((x) => field(x, a.entity));
-      if (own.length === 1) {
-        e = own[0]!;
-        a.field = a.entity;
-      }
+      if (own.length === 1) [e, a.field] = [own[0]!, a.entity];
     }
-    if (!e) return warn(`unknown data "${a.entity}"`), false;
+    if (!e) return (warn(`unknown data "${a.entity}"`), false);
+    // "count Car where Job.status = ready" counts jobs.
+    const other = a.where.map((c) => c.of && !field(e!, c.field) && entity(c.of)).find(Boolean);
+    if (a.fn === "count" && other) e = other;
     a.entity = e.name;
     a.where = conds(e, a.where);
-    for (const k of ["field", "by"] as const)
-      if (a[k]) {
-        const f = field(e, a[k]!) ?? (k === "by" && /^(month|week|day|year|date)$/i.test(a[k]!) ? e.fields.find((x) => x.type === "date") : undefined);
-        if (!f) warn(`${e.name} has no field "${a[k]}"`);
-        a[k] = f?.name;
-      }
+    for (const k of ["field", "by"] as const) {
+      if (!a[k]) continue;
+      const f =
+        field(e, a[k]!) ??
+        (k === "by" && /^(month|week|day|year|date|time)$/i.test(a[k]!)
+          ? e.fields.find((x) => x.type === "date")
+          : undefined);
+      if (!f) warn(`${e.label} has no field "${a[k]}"`);
+      // Adding up a field that has no type yet settles its type.
+      else if (k === "field" && f.type === "text" && (a.fn === "sum" || a.fn === "avg"))
+        f.type = "number";
+      a[k] = f?.name;
+    }
     if (a.fn !== "count" && !a.field) a.fn = "count";
     return true;
   };
 
-  const walk = (blocks: Block[]): Block[] =>
-    blocks.filter((b) => {
-      if ("kids" in b) {
+  const walk = (blocks: Block[]): Block[] => blocks.flatMap((b) => one(b) ?? []);
+  const one = (b: Block): Block | null => {
+    switch (b.kind) {
+      case "row":
+      case "card":
+      case "tabs":
+      case "tab":
         b.kids = walk(b.kids);
-        return b.kids.length > 0 || !!b.title;
+        return b.kids.length || b.title ? b : null;
+      case "stat":
+        return b.aggs.every(bindAgg) ? b : null;
+      case "chart": {
+        if (!bindAgg(b.agg)) return null;
+        const fs = entity(b.agg.entity)!.fields;
+        b.agg.by ??= (
+          fs.find((f) => f.type === "enum") ??
+          fs.find((f) => f.type === "date") ??
+          fs[0]
+        )?.name;
+        return b.agg.by ? b : null;
       }
-      if (b.kind === "stat") {
-        const ok = b.aggs.every(bindAgg);
-        const a = b.aggs[0];
-        const t = a?.field && entity(a.entity)?.fields.find((f) => f.name === a.field)?.type;
-        if (a && t && b.aggs.every((x) => x.fn !== "count")) b.type = b.expr.includes("/") && b.aggs.length > 1 ? "number" : t;
-        return ok;
+      case "form": {
+        const e =
+          entity(b.title) ??
+          entity(
+            b.title
+              .replace(
+                /^(new|add|create|edit|update|set|book|log|record|register|submit) (?:an? )?/i,
+                "",
+              )
+              .replace(/ form$/i, ""),
+          );
+        const known = e ? b.fields.map((f) => field(e, f.label)) : [];
+        if (e && known.filter(Boolean).length * 2 >= b.fields.length) {
+          b.entity = e.name;
+          b.fields
+            .filter((_, i) => !known[i])
+            .forEach((f) => warn(`${e.label} has no field "${f.label}"`));
+          // Listed fields, plus required ones the form would otherwise fail on.
+          b.fields = e.fields.filter(
+            (f) =>
+              !f.formula && (!b.fields.length || known.includes(f) || (f.required && !f.default)),
+          );
+        } else b.fields.forEach((f) => (link(f, b.title), delete f.formula));
+        return b.fields.length ? b : (warn(`form "${b.title}" has no fields`), null);
       }
-      if (b.kind === "chart") {
-        if (!bindAgg(b.agg)) return false;
-        const e = entity(b.agg.entity)!;
-        b.agg.by ??= (e.fields.find((f) => f.type === "enum") ?? e.fields.find((f) => f.type === "date") ?? e.fields[0])?.name;
-        return !!b.agg.by;
-      }
-      if (b.kind === "form") {
-        const e = entity(b.title.replace(/^(new|add|create)\s+/i, ""));
-        if (e && !b.fields.length) b.entity = e.name;
-        else if (!b.fields.length) return warn(`form "${b.title}" has no fields`), false;
-        b.fields.forEach((f) => {
-          const t = f.ref && entity(f.ref);
-          if (t) f.ref = t.name;
-          else if (f.type === "ref") f.type = "text";
-        });
-        return true;
-      }
-      if (b.kind === "button") {
-        const { action: a } = b;
-        const e = a.kind === "new" ? entity(a.target) : undefined;
-        const p = a.kind === "page" ? app.pages.find((x) => same(x.name, a.target)) : undefined;
-        if (e) a.target = e.name;
-        else if (p) a.target = p.name;
-        else if (a.kind !== "url" && a.kind !== "none") {
-          warn(`button "${b.label}" points to unknown "${a.target}"`);
+      case "button": {
+        const page = (n: string) => app.pages.find((p) => same(p.name, n));
+        const { kind, target } = b.action;
+        const e = kind === "url" || kind === "none" ? undefined : entity(target);
+        const p = page(kind === "none" ? b.label : target);
+        if (kind === "page" && p) b.action.target = p.name;
+        else if (e) b.action = { kind: "new", target: e.name };
+        else if (kind === "none" && p) b.action = { kind: "page", target: p.name };
+        else if (
+          kind === "none" &&
+          (BUILT_IN.test(b.label) ||
+            (/^(new|add|create|edit|delete|save) /i.test(b.label) &&
+              entity(b.label.replace(/^\w+ (an? )?/, ""))))
+        )
+          return null;
+        else if (kind !== "url" && kind !== "none") {
+          warn(`button "${b.label}" points to unknown "${target}"`);
           b.action = { kind: "none", target: "" };
         }
-        return true;
+        return b;
       }
-      if ("entity" in b && "actions" in b) {
-        let e = entity(b.entity);
-        if (!e) {
-          if (!b.fields.length) return warn(`unknown data "${b.entity}"`), false;
-          // A table with columns is enough to declare the entity it shows.
-          warn(`"${b.entity}" was not declared; created from its columns`);
-          e = { name: camel(b.entity), fields: b.fields.map((n) => ({ name: n, label: label(n), type: inferType(n), required: false })), rows: [] };
-          app.entities.push(e);
-        }
-        const ent = e;
-        b.entity = ent.name;
-        b.fields = [...new Set(b.fields.flatMap((n) => {
-          const f = field(ent, n);
-          if (!f) warn(`${ent.name} has no field "${n}"`);
-          return f ? [f.name] : [];
-        }))];
-        b.where = conds(ent, b.where);
-        b.actions = b.actions.map((a) => ({ ...a, sets: conds(ent, a.sets), where: conds(ent, a.where) })).filter((a) => a.sets.length);
-        if (b.sort) {
-          const f = field(ent, b.sort.field);
-          if (f) b.sort.field = f.name;
-          else delete b.sort;
-        }
+      case "table":
+      case "cards":
+      case "board":
+      case "detail": {
+        const e = entity(b.entity)!;
+        b.fields = [
+          ...new Set(
+            b.fields.flatMap((n) => {
+              const f =
+                (/ [-+*/] |\./.test(n) ? derive(e, n) : undefined) ??
+                field(e, n.replace(/^.*\./, "")) ??
+                derive(e, n);
+              if (!f) warn(`${e.label} has no field "${n}"`);
+              return f ? [f.name] : [];
+            }),
+          ),
+        ];
+        b.where = conds(e, b.where);
+        b.actions = actions(e, b.actions);
+        if (!b.readonly)
+          b.actions.push(
+            ...e.actions.filter((a) => !b.actions.some((x) => same(x.label, a.label))),
+          );
+        const sort = b.sort && field(e, b.sort.field);
+        if (sort) b.sort!.field = sort.name;
+        else delete b.sort;
         if (b.kind === "board") {
-          const f = (b.by && field(ent, b.by)) || ent.fields.find((x) => x.type === "enum");
+          const f = (b.by && field(e, b.by)) || e.fields.find((x) => x.type === "enum");
           if (f?.type === "enum") b.by = f.name;
           else {
-            warn(`board ${ent.name} needs a field with fixed options`);
+            warn(`board ${e.label} needs a field with fixed options`);
             b.kind = "cards";
           }
         }
+        return b;
       }
-      return true;
-    });
+    }
+    return b;
+  };
   for (const p of app.pages) p.blocks = walk(p.blocks);
 
-  // Silence means default: data without pages, or a page without blocks, gets the standard CRUD screen.
-  const crud = (e: Entity): Block => ({ kind: "table", entity: e.name, fields: [], where: [], readonly: false, actions: [] });
-  if (!app.pages.length) app.pages = app.entities.map((e) => ({ name: label(e.name), blocks: [crud(e)] }));
-  for (const p of app.pages)
-    if (!p.blocks.length) {
-      const e = entity(p.name);
-      if (e) p.blocks.push(crud(e));
-    }
+  // Silence means default. Every record type is listed somewhere, and opens with its linked records.
+  const listing = (kind: "table" | "detail", e: Entity): Block => ({
+    kind,
+    entity: e.name,
+    fields: [],
+    where: [],
+    readonly: false,
+    actions: e.actions,
+  });
+  const any = (bs: Block[], test: (b: Block) => boolean): boolean =>
+    bs.some((b) => test(b) || ("kids" in b && any(b.kids, test)));
+  const shown = (test: (b: Block) => boolean) => app.pages.some((p) => any(p.blocks, test));
+  // Lists beside an opened record show only what belongs to it.
+  const complete = app.pages
+    .filter((p) => !any(p.blocks, (b) => b.kind === "detail"))
+    .map((p) => p.blocks);
+  const add = (name: string, blocks: Block[]) => {
+    const page = app.pages.find((p) => same(p.name, name));
+    if (page) page.blocks.push(...blocks);
+    else app.pages.push({ name, blocks });
+  };
+  for (const e of app.entities) {
+    if (
+      !complete.some((bs) =>
+        any(
+          bs,
+          (b) =>
+            (b.kind === "form" && b.entity === e.name) ||
+            ("actions" in b && b.entity === e.name && !b.limit && !b.where.length),
+        ),
+      )
+    )
+      add(e.label, [listing("table", e)]);
+  }
+  for (const e of app.entities) {
+    const linked = app.entities.filter((x) => x !== e && x.fields.some((f) => f.ref === e.name));
+    if (
+      linked.length &&
+      !shown((b) => b.kind === "detail" && b.entity === e.name) &&
+      shown((b) => (b.kind === "table" || b.kind === "board") && b.entity === e.name && !b.readonly)
+    )
+      add(`${e.label} details`, [listing("detail", e), ...linked.map((x) => listing("table", x))]);
+  }
 }
